@@ -1,6 +1,10 @@
 ## Overview
 
-This repository is a library of skills for AI agents. There is no build/test capability available.
+This repository is a library of skills for AI agents.
+
+- `bash scripts/test.sh` runs the tests.
+- `bash scripts/build-plugin.sh` builds the plugin into `target/plugin`. For local use, load that
+  build with `claude --plugin-dir target/plugin`.
 
 ## Style
 
