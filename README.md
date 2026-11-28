@@ -10,25 +10,26 @@ on that branch explains how to install it.
 Give the prompt below to your agent. Use the same prompt to install, update, or reinstall. Each run
 replaces any earlier copy, so every run ends in the same state.
 
-An earlier version of this README installed the skills from the `legacy-skills` branch. Updates now
-land on `main`, so run the prompt again to switch to `main`.
+Earlier versions of this prompt installed `skills/` from `main`. Some skill files on `main` now hold
+empty markers in place of shared text. Run the current prompt to switch to `dist`, which holds the
+complete skills.
 
 ```text
 Install the `code-skillset` plugin from https://github.com/micahsmith/skald. Follow these steps in
 order:
 
-1. Fetch the latest commit of the default branch over HTTPS. Assume you do not have access to SSH.
+1. Fetch the latest commit of the `dist` branch over HTTPS. Assume you do not have access to SSH.
 2. Remove every earlier installation of `code-skillset`, including cached copies and any `skald` or
    `cc-loadout` marketplace entry. Leave everything else in place.
 3. Install at the user level, using the native install mechanism of the agent you are running in:
    - If the agent supports Claude Code plugin marketplaces, add the repository as the `skald`
      marketplace by its HTTPS URL. Then install `code-skillset@skald`. This step also installs the
      hooks.
-   - Otherwise, install each directory under `skills/` as a skill. Keep each directory name and its
-     contents unchanged. Then register the hooks in `hooks/` with the agent's equivalent of a
-     session-start hook. If the agent has no equivalent, skip the hooks. Ask for confirmation before
-     editing any global instruction file.
-4. Confirm that every skill under `skills/` is installed.
+   - Otherwise, install each directory under `skills/` of the `dist` commit as a skill. Keep each
+     directory name and its contents unchanged. Then register the hooks in `hooks/` of the same
+     commit with the agent's equivalent of a session-start hook. If the agent has no equivalent,
+     skip the hooks. Ask for confirmation before editing any global instruction file.
+4. Confirm that every skill under `skills/` of the `dist` commit is installed.
 5. Report the install location, what was installed, what was skipped, and whether the agent needs to
    be restarted.
 ```
@@ -58,3 +59,15 @@ The hooks add these guides to the context at the start of every session and ever
 | `write-plan` | Write a self-executing implementation plan. |
 | `write-skill` | Write a new skill. |
 | `write-spec` | Write a spec. |
+
+## Source and build
+
+`main` holds the source of the plugin. Some skill files share a block of text. The text of each
+shared block lives once in `shared-blocks/<name>.md`. A skill file holds an empty marker pair in
+place of each block it uses.
+
+`bash scripts/build-plugin.sh` fills in each marker pair and writes a standalone plugin to
+`target/plugin`. `bash scripts/test.sh` runs the tests. On each push to `main`, CI runs the tests,
+builds the plugin, and commits the build output to the `dist` branch. Installs read `dist`.
+
+Only CI writes to `dist`. Contributors MUST NOT edit `dist` or open pull requests against it.
