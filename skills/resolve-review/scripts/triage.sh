@@ -5,14 +5,13 @@ set -euo pipefail
 #   load   <report>            Add the triage table if the report has none. Otherwise add an open
 #                              row inside the table for each issue that lacks one. Create the
 #                              returns directory. Print each row that is not fixed, rejected, or
-#                              skipped.
+#                              skipped. When the issue names a group, print `  group: <IDs>` under
+#                              its row. <IDs> are the other IDs of the group, joined with `, `.
+#                              The group comes from the `- Group:` line of the issue's Validation
+#                              block, or else from a `Group:` sentence in the row's Note.
 #   ingest <report> [<name>...] Record each return file in the returns directory, then delete it.
 #                              With names, record only those files. A name is a file name without
 #                              `.txt`, such as `LOG-2` or `LOG-2+LOG-3`.
-#   wave   <report> <size>     Set the next queued units to in-progress, and print them. <size> is
-#                              the most units to start, which is the number of free slots.
-#                              A confirmed-alt issue gets a fix: line, which no `set` can erase.
-#                              A unit that a fixer already blocked once gets a model: line.
 #   set    <report> <ID> [status=<status>] [note=<text>|note+=<text>] [reason=<text>]
 #                              <status> is queued, in-progress, skipped, or blocked. skipped and
 #                              blocked need a reason, which the resolution block records.
@@ -236,7 +235,7 @@ function new_row(k,   r) {
   return r
 }
 
-function do_load(   k, r, s, i, m, a, j, has) {
+function do_load(   k, r, s, i, m, a, j, has, g) {
   if (TRI) {
     for (i = TRI + 1; i <= TRI_END; i++) if (!INCODE[i] && LINE[i] ~ /^\|/) ADD_AFTER = i
     for (k = 1; k <= NSEC; k++) {
@@ -265,6 +264,8 @@ function do_load(   k, r, s, i, m, a, j, has) {
     s = ROW[r, COL_STATUS]
     if (s == "fixed" || s == "rejected" || s == "skipped") { DONE[s]++; continue }
     print row_text(r)
+    g = ids_in(group_of(r), ROW[r, COL_ID])
+    if (g != "") print "  group: " g
   }
   print "Done: " (DONE["fixed"] + 0) " fixed, " (DONE["rejected"] + 0) " rejected, " (DONE["skipped"] + 0) " skipped."
 }
@@ -439,83 +440,17 @@ function do_ingest(   b, id) {
   }
 }
 
-function find(x) { while (PARENT[x] != x) x = PARENT[x]; return x }
-function join(x, y) { x = find(x); y = find(y); if (x < y) PARENT[y] = x; else if (y < x) PARENT[x] = y }
-
-function group_of(r,   k, i) {
+function group_of(r,   k, i, inblk) {
   k = SEC_OF[first_id(ROW[r, COL_ID])]
-  if (k) for (i = SEC_START[k]; i <= SEC_END[k]; i++) if (LINE[i] ~ /^[ \t]+- Group: /) return LINE[i]
+  if (k) for (i = SEC_START[k]; i <= SEC_END[k]; i++) {
+    if (INCODE[i]) inblk = 0
+    else if (LINE[i] ~ /^- \*\*Validation:\*\*/) inblk = 1
+    else if (inblk && LINE[i] ~ /^[ \t]+- Group: /) return LINE[i]
+    else if (LINE[i] !~ /^[ \t]+[^ \t]/) inblk = 0
+  }
   # Reports from the old skill keep the group in the Note cell. Other IDs in the note are unrelated.
   if (match(ROW[r, COL_NOTE], /Group:[^.]*/)) return substr(ROW[r, COL_NOTE], RSTART, RLENGTH)
   return ""
-}
-
-function pick(u,   n, a, i, r, m, names) {
-  n = split(trim(UROWS[u]), a, " ")
-  for (i = 1; i <= n; i++) {
-    r = a[i] + 0
-    ROW[r, COL_STATUS] = "in-progress"
-    ROW_DIRTY[r] = 1
-    PICKED[r] = 1
-  }
-  print "UNIT " UIDS[u]
-  print "  footprint: " (UUNK[u] ? "unknown, so this unit runs alone" : UFILES[u])
-  if (UNOTE[u] != "") { gsub(/\\\|/, "|", UNOTE[u]); print "  note: " UNOTE[u] }
-  if (UFIX[u] != "") print "  fix: " UFIX[u]
-  if (UMODEL[u]) print "  model: session default"
-  names = ""
-  m = split(trim(UROWS[u]), a, " ")
-  for (i = 1; i <= m; i++) names = names (names == "" ? "" : "+") first_id(ROW[a[i] + 0, COL_ID])
-  print "  return: " ENVIRON["TRIAGE_RETURNS"] "/" names ".txt"
-}
-
-function do_wave(   QUEUE, size, r, i, j, m, a, nq, nu, u, root, t, c, chosen, clash, left, busy) {
-  if (!TRI) fatal("the report has no triage table. Run load first.")
-  size = ENVIRON["TRIAGE_SIZE"] + 0
-  nq = 0
-  for (r = 1; r <= NROW; r++) {
-    if (ROW[r, COL_STATUS] == "queued") { QUEUE[++nq] = r; PARENT[r] = r }
-    if (ROW[r, COL_STATUS] == "in-progress") { busy = 1; c = tokens(ROW[r, COL_FILES], t); for (j = 1; j <= c; j++) USED[t[j]] = 1 }
-  }
-  if (!nq) { print "No queued issues."; return }
-  for (i = 1; i <= nq; i++) {
-    m = split(ids_in(group_of(QUEUE[i]), ""), a, ", ")
-    for (j = 1; j <= m; j++)
-      if ((a[j] in ROW_OF) && ROW[ROW_OF[a[j]], COL_STATUS] == "queued") join(QUEUE[i], ROW_OF[a[j]])
-  }
-  nu = 0
-  for (i = 1; i <= nq; i++) {
-    r = QUEUE[i]
-    root = find(r)
-    if (!(root in UNIT)) { UNIT[root] = ++nu; UFIRST[nu] = r }
-    u = UNIT[root]
-    UIDS[u] = UIDS[u] (UIDS[u] == "" ? "" : ", ") ROW[r, COL_ID]
-    UROWS[u] = UROWS[u] " " r
-    if (index(ROW[r, COL_NOTE], RETRY)) UMODEL[u] = 1
-    if (ROW[r, COL_NOTE] != "—" && ROW[r, COL_NOTE] != "") UNOTE[u] = UNOTE[u] (UNOTE[u] == "" ? "" : " ") first_id(ROW[r, COL_ID]) ": " ROW[r, COL_NOTE]
-    if (ROW[r, COL_VERDICT] == "confirmed-alt") UFIX[u] = UFIX[u] (UFIX[u] == "" ? "" : " ") first_id(ROW[r, COL_ID]) ": the validator's fix, in the Fix line of its Validation block."
-    if (!tokens(ROW[r, COL_FILES], t)) UUNK[u] = 1
-    UFILES[u] = union_files(UFILES[u] ", " ROW[r, COL_FILES])
-  }
-  chosen = 0
-  for (u = 1; u <= nu && chosen < size; u++) {
-    if (UUNK[u]) {
-      if (chosen || busy) continue
-      pick(u)
-      break
-    }
-    c = tokens(UFILES[u], t)
-    clash = 0
-    for (j = 1; j <= c; j++) if (t[j] in USED) clash = 1
-    if (clash) continue
-    for (j = 1; j <= c; j++) USED[t[j]] = 1
-    pick(u)
-    chosen++
-  }
-  left = 0
-  for (i = 1; i <= nq; i++) if (!(QUEUE[i] in PICKED)) left++
-  if (left == nq) print "No queued unit can start until the in-progress fixers return."
-  print "Queued after this wave: " left
 }
 
 function do_set(   id, r, k, st) {
@@ -603,7 +538,6 @@ END {
   index_report()
   if (MODE == "load") do_load()
   else if (MODE == "ingest") do_ingest()
-  else if (MODE == "wave") do_wave()
   else if (MODE == "set") do_set()
   if (BAD) exit 3
   render()
@@ -634,7 +568,7 @@ shift 2
 [ -f "$REPORT" ] || die "no report at '$REPORT'. Pass the path of a deep-review report."
 # awk reads an operand like OUT=x.md as a variable assignment, not a file.
 case "$REPORT" in /*) ;; *) REPORT="./$REPORT" ;; esac
-export TRIAGE_RETURNS="${REPORT%.md}.returns"
+TRIAGE_RETURNS="${REPORT%.md}.returns"
 
 case "$CMD" in
   load)
@@ -674,15 +608,6 @@ case "$CMD" in
     done
     [ "$found" -eq 1 ] || [ "$#" -gt 0 ] || echo "No return files in '$TRIAGE_RETURNS'."
     exit "$failed"
-    ;;
-  wave)
-    [ "$#" -eq 1 ] || usage
-    size="$1"
-    case "$size" in
-      '' | *[!0-9]* | 0) die "wave size '$size' is not a positive whole number." ;;
-    esac
-    export TRIAGE_SIZE="$size"
-    rewrite wave
     ;;
   set)
     ID="${1:-}"
