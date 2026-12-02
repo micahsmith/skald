@@ -6,3 +6,4 @@ target/
 
 .DS_Store
 TODO.md
+__pycache__/

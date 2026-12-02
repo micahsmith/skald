@@ -12,7 +12,7 @@ statuses.
 
 - You MUST NOT read source code, so that your context stays small. You MAY read the report, `git`
   status output, and test output.
-- You alone edit the report, and only with `scripts/triage.sh`. Run the script; do not read it.
+- You alone edit the report, and only with `scripts/triage.py`. Run the script; do not read it.
 - Record each change in the report as soon as it happens, so that a fresh session can resume from
   the report alone.
 - All fixes land in the shared working tree. You MUST NOT commit, stage, stash, or switch branches.
@@ -85,14 +85,15 @@ Check the working tree before any work starts:
 Run the script:
 
 ```sh
-bash scripts/triage.sh ingest <report-path>
-bash scripts/triage.sh load <report-path>
+python3 scripts/triage.py ingest <report-path>
+python3 scripts/triage.py load <report-path>
 ```
 
 `ingest` records any return file that an earlier session left. `load` adds the triage table if the
 report has none, with every issue `open`. If the table lacks a row for an issue, `load` adds that
-row as `open`. It prints the returns directory as `RETURNS=<path>`, then
-each row that is not `fixed`, `rejected`, or `skipped`. Handle each row by its status:
+row as `open`. It prints the returns directory as `RETURNS=<path>`, then each row that is not
+`fixed`, `rejected`, or `skipped`, with a `group:` line under a row whose issue shares a root cause
+with other issues. Handle each row by its status:
 
 | Status | Action |
 | --- | --- |
@@ -106,7 +107,7 @@ Then set the status to `queued`. If any file has changes, append "partial fix ma
 note with `note+=`, so that you never retype the existing note:
 
 ```sh
-bash scripts/triage.sh set <report-path> <ID> status=queued note+=- <<'EOF'
+python3 scripts/triage.py set <report-path> <ID> status=queued note+=- <<'EOF'
 Partial fix may exist.
 EOF
 ```
@@ -124,7 +125,7 @@ model (such as Haiku) when the harness can choose one. It reports:
 
 Then validate the `open` issues with a rolling pool. Start one validator per issue until the cap in
 the Rules is reached. When a validator returns, run
-`bash scripts/triage.sh ingest <report-path> <ID>`, then start the next validator. Give each
+`python3 scripts/triage.py ingest <report-path> <ID>`, then start the next validator. Give each
 validator:
 
 - The absolute path to [VALIDATOR.md](VALIDATOR.md), which the validator MUST read first.
@@ -146,49 +147,47 @@ even when no issue was `open`. Delete each file listed:
 git ls-files --others --exclude-standard | grep rrtmp
 ```
 
-### 4. Fix in Waves
+### 4. Fix
 
-Start the first wave as soon as validation ends. Do not wait for the user.
+Start the first fixers as soon as validation ends. Do not wait for the user.
 
-Keep fixers running as a pool. Run `bash scripts/triage.sh wave <report-path> <free>`, where
-`<free>` is the cap in the Rules minus the subagents still running. It groups the queued issues that
-share a root cause into units. It picks at most `<free>` units whose footprints share no file with
-each other or with an `in-progress` unit, and it sets their issues to `in-progress`. For each unit,
-it prints the IDs, the footprint, the notes, a `fix:` line for each issue the validator gave a
-different fix, a `model:` line for a unit that a fixer already blocked once, and the return path. A unit of
-several rows has a return path named for the first ID of every row, joined with `+`.
+Keep fixers running as a pool. Run `python3 scripts/triage.py load <report-path>` to list the rows.
+A unit is a set of `queued` rows linked by `group:` lines. Every other `queued` row is its own unit.
+Start units until the cap in the Rules is reached. A unit MUST NOT share a file in Files Touched
+with another running unit. A unit whose Files Touched is `—` runs alone. Before a fixer starts,
+run `python3 scripts/triage.py set <report-path> <ID> status=in-progress` for each row of its unit.
 
 Start one fixer per unit. Each fixer SHOULD run on a mid-size model (such as Sonnet) when the
-harness can choose one, except a unit with a `model:` line, which runs on the model that line
-names. Give each fixer:
+harness can choose one. If a row's Note holds `Retry after a blocked return.`, the unit runs on the
+session default model instead. Give each fixer:
 
 - The absolute path to [FIXER.md](FIXER.md), which the fixer MUST read first.
-- The report path, and the unit's IDs, footprint, notes, `fix:` line, and return path, as `wave`
-  printed them.
-- The fix to apply to each issue: the validator's fix when `wave` printed a `fix:` line for the
-  issue, the option the user chose when the note names one, and the proposed solution otherwise. A
-  chosen option overrides the `fix:` line.
+- The report path, and the IDs, Note, and Files Touched of each row. Files Touched is the footprint.
+- The return path, `<RETURNS>/<first ID of each row, joined with +>.txt`, such as
+  `<RETURNS>/LOG-2+LOG-3.txt`.
+- The fix to apply to each issue: the option the user chose when the Note names one; otherwise the
+  `Fix` line of the Validation block when the Verdict is `confirmed-alt`; otherwise the proposed
+  solution.
 - The test commands. If test runs cannot happen at once, tell the fixer to run no tests.
 
 When a fixer returns, run `ingest <report-path> <name>`, where `<name>` is its return file name
-without `.txt`, such as `LOG-2+LOG-3`. It sets each issue to `fixed`, `queued`, or `blocked`. Then run
-`wave` again for the free slots. Do not wait for the other fixers.
-Handle each issue that is not `fixed` as follows:
+without `.txt`. It sets each issue to `fixed`, `queued`, or `blocked`. Then run `load` again, and
+start the next units. Do not wait for the other fixers. Handle each issue that is not `fixed` as
+follows:
 
 - **`queued`.** Either the fix needs a file outside the footprint, and `ingest` added the file to
   the footprint, or the unit's first fixer returned `blocked`, and `ingest` appended that fixer's
-  note to the row's Note. A later `wave` gives the unit to a fresh fixer. For the first cause, use
-  the mid-size model. For the second, `wave` prints `model: session default`, so use that model.
-  The report holds the retry, so you need not remember it.
+  note to the row's Note. A fresh fixer takes the unit when it next starts. The report holds the
+  retry, so you need not remember it.
 - **`blocked`.** A second fixer also returned `blocked`. Include the issue in the decision batch.
 
-Run `wave` after each return until it prints `No queued issues.` and no fixer is running. If it
-prints that no queued unit can start, wait for the next return.
+When no queued unit can start, wait for the next return. This step ends when no row is `queued` and
+no fixer is running.
 
 ### 5. Ask the User in One Batch
 
-Present every open decision in one message while the first wave runs. If your subagents block the
-conversation, present the batch right after the first wave returns.
+Present every open decision in one message while the first fixers run. If your subagents block
+the conversation, present the batch right after the first fixer returns.
 
 The batch has three parts. Omit any empty part.
 
@@ -215,10 +214,10 @@ its note. A declined issue becomes `skipped`, with the user's reason. Keep each 
 sentences, and do not repeat the validator's evidence, which the report already holds:
 
 ```sh
-bash scripts/triage.sh set <report-path> LOG-2 status=queued note=- <<'EOF'
+python3 scripts/triage.py set <report-path> LOG-2 status=queued note=- <<'EOF'
 User chose A.
 EOF
-bash scripts/triage.sh set <report-path> SEC-1 status=skipped reason=- <<'EOF'
+python3 scripts/triage.py set <report-path> SEC-1 status=skipped reason=- <<'EOF'
 The user accepts the risk.
 EOF
 ```
@@ -226,14 +225,14 @@ EOF
 Free text MUST go to `set` on stdin, through `note=-`, `note+=-`, or `reason=-` and a heredoc with a quoted
 delimiter. The shell expands backticks, `$(...)`, and `$VAR` inside double quotes.
 
-Fix the new `queued` issues in further waves.
+Fix the new `queued` issues as in step 4.
 
 Discuss the `design` issues last, one at a time. Each discussion ends with a decision (`queued`) or
 with `skipped`.
 
 ### 6. Verify
 
-After the last wave, run the full test suite yourself.
+After the last fixer returns, run the full test suite yourself.
 
 Attribute each failure to an issue by footprint: match the failing file or test to the files each
 fixer touched, which the triage table lists. Send the failure back to one fixer for that issue, on
@@ -247,7 +246,8 @@ If the project has no tests, state that in the final summary.
 
 ### 7. Report
 
-Run `bash scripts/triage.sh load <report-path>` for the final rows. Give the user a short summary:
+Run `python3 scripts/triage.py load <report-path>` for the final rows. Give the user a short
+summary:
 
 - The count of issues per status.
 - Every issue that is still `blocked`, `unclear`, or `awaiting-decision`, with its reason.
