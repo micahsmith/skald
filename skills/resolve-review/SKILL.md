@@ -12,7 +12,7 @@ statuses.
 
 - You MUST NOT read source code, so that your context stays small. You MAY read the report, `git`
   status output, and test output.
-- You alone edit the report, and only with `scripts/triage.sh`. Run the script; do not read it.
+- You alone edit the report, and only with `scripts/triage.py`. Run the script; do not read it.
 - Record each change in the report as soon as it happens, so that a fresh session can resume from
   the report alone.
 - All fixes land in the shared working tree. You MUST NOT commit, stage, stash, or switch branches.
@@ -85,8 +85,8 @@ Check the working tree before any work starts:
 Run the script:
 
 ```sh
-bash scripts/triage.sh ingest <report-path>
-bash scripts/triage.sh load <report-path>
+python3 scripts/triage.py ingest <report-path>
+python3 scripts/triage.py load <report-path>
 ```
 
 `ingest` records any return file that an earlier session left. `load` adds the triage table if the
@@ -107,7 +107,7 @@ Then set the status to `queued`. If any file has changes, append "partial fix ma
 note with `note+=`, so that you never retype the existing note:
 
 ```sh
-bash scripts/triage.sh set <report-path> <ID> status=queued note+=- <<'EOF'
+python3 scripts/triage.py set <report-path> <ID> status=queued note+=- <<'EOF'
 Partial fix may exist.
 EOF
 ```
@@ -125,7 +125,7 @@ model (such as Haiku) when the harness can choose one. It reports:
 
 Then validate the `open` issues with a rolling pool. Start one validator per issue until the cap in
 the Rules is reached. When a validator returns, run
-`bash scripts/triage.sh ingest <report-path> <ID>`, then start the next validator. Give each
+`python3 scripts/triage.py ingest <report-path> <ID>`, then start the next validator. Give each
 validator:
 
 - The absolute path to [VALIDATOR.md](VALIDATOR.md), which the validator MUST read first.
@@ -151,11 +151,11 @@ git ls-files --others --exclude-standard | grep rrtmp
 
 Start the first fixers as soon as validation ends. Do not wait for the user.
 
-Keep fixers running as a pool. Run `bash scripts/triage.sh load <report-path>` to list the rows. A
-unit is a set of `queued` rows linked by `group:` lines. Every other `queued` row is its own unit.
+Keep fixers running as a pool. Run `python3 scripts/triage.py load <report-path>` to list the rows.
+A unit is a set of `queued` rows linked by `group:` lines. Every other `queued` row is its own unit.
 Start units until the cap in the Rules is reached. A unit MUST NOT share a file in Files Touched
 with another running unit. A unit whose Files Touched is `—` runs alone. Before a fixer starts,
-run `bash scripts/triage.sh set <report-path> <ID> status=in-progress` for each row of its unit.
+run `python3 scripts/triage.py set <report-path> <ID> status=in-progress` for each row of its unit.
 
 Start one fixer per unit. Each fixer SHOULD run on a mid-size model (such as Sonnet) when the
 harness can choose one. If a row's Note holds `Retry after a blocked return.`, the unit runs on the
@@ -214,10 +214,10 @@ its note. A declined issue becomes `skipped`, with the user's reason. Keep each 
 sentences, and do not repeat the validator's evidence, which the report already holds:
 
 ```sh
-bash scripts/triage.sh set <report-path> LOG-2 status=queued note=- <<'EOF'
+python3 scripts/triage.py set <report-path> LOG-2 status=queued note=- <<'EOF'
 User chose A.
 EOF
-bash scripts/triage.sh set <report-path> SEC-1 status=skipped reason=- <<'EOF'
+python3 scripts/triage.py set <report-path> SEC-1 status=skipped reason=- <<'EOF'
 The user accepts the risk.
 EOF
 ```
@@ -246,7 +246,8 @@ If the project has no tests, state that in the final summary.
 
 ### 7. Report
 
-Run `bash scripts/triage.sh load <report-path>` for the final rows. Give the user a short summary:
+Run `python3 scripts/triage.py load <report-path>` for the final rows. Give the user a short
+summary:
 
 - The count of issues per status.
 - Every issue that is still `blocked`, `unclear`, or `awaiting-decision`, with its reason.
