@@ -13,7 +13,7 @@
         "name": "micah smith"
       },
       "category": "development",
-      "source": "./",
+      "source": {"source": "github", "repo": "micahsmith/skald", "ref": "dist"},
       "homepage": "https://github.com/micahsmith/skald"
     }
   ]

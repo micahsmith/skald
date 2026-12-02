@@ -1,0 +1,43 @@
+# Helpers for tests. scripts/test.sh loads this file before each test file.
+
+# Prints the message to stderr and ends the test as failed.
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+# Runs a command without ending the test when the command fails. Sets $status to its exit code, and
+# $stdout and $stderr to its output.
+run() {
+  status=0
+  "$@" > "$SANDBOX/.stdout" 2> "$SANDBOX/.stderr" || status=$?
+  stdout=$(cat "$SANDBOX/.stdout")
+  stderr=$(cat "$SANDBOX/.stderr")
+}
+
+assert_status() {
+  [ "$status" -eq "$1" ] || fail "expected exit $1, got $status. stderr: $stderr"
+}
+
+# Arguments are expected then actual, unlike assert_contains, which takes the text then the needle.
+assert_eq() {
+  [ "$1" = "$2" ] || fail "$(printf 'expected:\n%s\nactual:\n%s' "$1" "$2")"
+}
+
+assert_contains() {
+  case $1 in
+    *"$2"*) ;;
+    *) fail "$(printf 'expected text containing: %s\nactual:\n%s' "$2" "$1")" ;;
+  esac
+}
+
+# Compares trailing newlines too, which $(cat FILE) would strip.
+assert_file_is() {
+  actual=$(cat "$1" && printf x) || fail "cannot read $1"
+  [ "${actual%x}" = "$2" ] ||
+    fail "$(printf '%s differs.\n--- expected\n%s\n--- actual\n%s' "$1" "$2" "${actual%x}")"
+}
+
+assert_missing() {
+  [ ! -e "$1" ] && [ ! -L "$1" ] || fail "$1 exists"
+}

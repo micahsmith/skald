@@ -1,0 +1,793 @@
+# Tests for skills/resolve-review/scripts/triage.sh.
+
+TRIAGE="skills/resolve-review/scripts/triage.sh"
+
+write_report() {
+  cat > "$SANDBOX/report.md" <<'REPORT'
+# Report
+
+## Summary
+
+Text.
+
+## Issues
+
+### [SEC-1] Title
+- **Severity:** Major
+- **Confidence:** High
+- **Location:** `a.sh:1`
+
+**Issue Statement:** x
+
+**Proposed Solution:** y
+
+- **Validation:** confirmed
+  - Evidence: e
+REPORT
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+}
+
+test_set_note_from_stdin_is_literal() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=queued note=- <<'EOF2'
+Run `touch "$SANDBOX/pwned"` and $(touch "$SANDBOX/pwned2") first.
+EOF2
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" \
+    '| queued | — | Run `touch "$SANDBOX/pwned"` and $(touch "$SANDBOX/pwned2") first. |'
+  assert_missing "$SANDBOX/pwned"
+  assert_missing "$SANDBOX/pwned2"
+}
+
+test_set_reason_from_stdin_is_literal() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=skipped reason=- <<'EOF2'
+The user keeps `./run.sh` as is.
+EOF2
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" 'The user keeps `./run.sh` as is.'
+}
+
+test_set_rejects_two_stdin_values() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=skipped note=- reason=- <<'EOF2'
+text
+EOF2
+  [ "$status" -ne 0 ] || fail "expected failure when both note and reason read stdin"
+}
+
+# Writes a report whose first issue holds a snippet, then a second issue after it.
+write_snippet_report() {
+  {
+    printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n\n### [SEC-1] First\n- **Severity:** Major\n\n'
+    cat
+    printf '\n### [SEC-2] Second\n- **Severity:** Minor\n\n**Issue Statement:** x\n'
+  } > "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1"
+  assert_contains "$stdout" "SEC-2"
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=skipped reason=first
+  assert_status 0
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-2 status=skipped reason=second
+  assert_status 0
+  local one two
+  one="$(sed -n '/^### \[SEC-1\]/,/^### \[SEC-2\]/p' "$SANDBOX/report.md")"
+  two="$(sed -n '/^### \[SEC-2\]/,$p' "$SANDBOX/report.md")"
+  assert_contains "$one" "Reason: first"
+  assert_contains "$two" "Reason: second"
+  case "$one" in *"Reason: second"*) fail "SEC-2 block landed in SEC-1" ;; esac
+  case "$two" in *"Reason: first"*) fail "SEC-1 block landed in SEC-2" ;; esac
+}
+
+test_four_backtick_snippet_hides_inner_fences() {
+  write_snippet_report <<'EOF2'
+````markdown
+```
+### [FAKE-1] Not an issue
+```
+```
+````
+EOF2
+}
+
+test_tilde_snippet_hides_backtick_lines() {
+  write_snippet_report <<'EOF2'
+~~~markdown
+```
+# Heading in code
+~~~
+EOF2
+}
+
+test_diff_snippet_with_context_fences() {
+  write_snippet_report <<'EOF2'
+```diff
+ ```
+ text
++### [FAKE-2] Not an issue
+ ```text
+ more
+```
+EOF2
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" FAKE-2 status=queued
+  [ "$status" -ne 0 ] || fail "a heading inside a snippet was read as an issue"
+}
+
+# Writes a report with SEC-1 (confirmed-alt) and SEC-2 (confirmed), validated and queued.
+write_validated_report() {
+  cat > "$SANDBOX/report.md" <<'REPORT'
+# Report
+
+## Summary
+
+Text.
+
+## Issues
+
+### [SEC-1] First
+- **Severity:** Major
+
+**Issue Statement:** x
+
+### [SEC-2] Second
+- **Severity:** Major
+
+**Issue Statement:** y
+REPORT
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  printf 'ID: SEC-1\nVERDICT: confirmed-alt\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh\nREASON: r\nFIX: use z\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  printf 'ID: SEC-2\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: b.sh\nREASON: r\n' \
+    > "$SANDBOX/report.returns/SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+}
+
+test_wave_prints_fix_line_for_confirmed_alt() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "fix: SEC-1: "
+  case "$stdout" in *"fix: SEC-2"*) fail "confirmed issue got a fix line" ;; esac
+}
+
+test_wave_keeps_fix_line_after_note_is_replaced() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=queued note=- <<'EOF2'
+User approved the high-risk fix.
+EOF2
+  assert_status 0
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "note: SEC-1: User approved the high-risk fix."
+  assert_contains "$stdout" "fix: SEC-1: "
+}
+
+test_load_adds_missing_row_inside_existing_table() {
+  cat > "$SANDBOX/report.md" <<'REPORT'
+# Report
+
+## Summary
+
+Text.
+
+## Triage
+
+| ID | Title | Verdict | Judgment | Risk | Status | Files Touched | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SEC-1 | First | confirmed | mechanical | low | fixed | `a.sh` | keep |
+
+## Issues
+
+### [SEC-1] First
+- **Severity:** Major
+
+### [EXT-1] Has `a || b` pipes
+- **Severity:** Major
+REPORT
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  local out
+  out="$(cat "$SANDBOX/report.md")"
+  assert_contains "$out" '| SEC-1 | First | confirmed | mechanical | low | fixed | `a.sh` | keep |'
+  assert_contains "$out" '| EXT-1 | Has `a \|\| b` pipes | — | — | — | open | — | — |'
+  assert_contains "$stdout" "EXT-1"
+  local table
+  table="$(sed -n '/^## Triage/,/^## Issues/p' "$SANDBOX/report.md")"
+  assert_contains "$table" "EXT-1"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  [ "$(grep -c '^| EXT-1' "$SANDBOX/report.md")" -eq 1 ] || fail "second load duplicated the row"
+}
+
+test_load_accepts_report_named_like_an_awk_assignment() {
+  write_report
+  mv "$SANDBOX/report.md" "$SANDBOX/OUT=x.md"
+  (cd "$SANDBOX" && bash "$REPO/$TRIAGE" load 'OUT=x.md') >/dev/null 2>&1 || fail "load failed"
+  assert_contains "$(cat "$SANDBOX/OUT=x.md")" "| SEC-1 |"
+  assert_missing "$SANDBOX/x.md"
+}
+
+test_wave_rejects_id_cell_that_is_not_whole_ids() {
+  write_report
+  sed -i 's#^| SEC-1 |#| SEC-1/../../outside |#' "$SANDBOX/report.md"
+  cp "$SANDBOX/report.md" "$SANDBOX/before.md"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  [ "$status" -ne 0 ] || fail "expected wave to reject the ID cell"
+  assert_contains "$stderr" "line"
+  cmp -s "$SANDBOX/report.md" "$SANDBOX/before.md" || fail "report changed"
+}
+
+test_load_accepts_comma_ids_without_space() {
+  write_report
+  sed -i 's#^| SEC-1 |#| SEC-1,SEC-2 |#' "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+}
+
+# Writes a report whose SEC-1 was fixed once, touching a.sh and c.sh.
+write_fixed_report() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: a.sh, c.sh\nTESTS: t1 — passed\nNOTE: first fix\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" "Changed: \`a.sh\`, \`c.sh\`."
+}
+
+test_second_fix_keeps_first_fix_record() {
+  write_fixed_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=in-progress
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" "Changed: \`a.sh\`, \`c.sh\`."
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: test/a.test.sh\nTESTS: t2 — passed\nNOTE: second fix\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+  local out
+  out="$(cat "$SANDBOX/report.md")"
+  assert_contains "$out" "Changed: \`a.sh\`, \`c.sh\`."
+  assert_contains "$out" "Changed: \`test/a.test.sh\`."
+  assert_contains "$out" "Note: first fix"
+  assert_contains "$out" "Note: second fix"
+  assert_contains "$out" '| fixed | `a.sh`, `c.sh`, `test/a.test.sh` |'
+}
+
+test_blocking_a_fixed_issue_keeps_changed_line() {
+  write_fixed_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=blocked reason=stuck
+  assert_status 0
+  local out
+  out="$(cat "$SANDBOX/report.md")"
+  assert_contains "$out" "Resolution:** blocked"
+  assert_contains "$out" "Reason: stuck"
+  assert_contains "$out" "Changed: \`a.sh\`, \`c.sh\`."
+}
+
+# Runs SEC-1 (footprint a.sh) and ingests a blocked return that lists $1 in NEEDS.
+ingest_blocked_with_needs() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: t1 — failed\nNEEDS: %s\nNOTE: stuck\n' "$1" \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+}
+
+test_needs_inside_footprint_is_an_ordinary_block() {
+  ingest_blocked_with_needs "a.sh"
+  assert_contains "$stdout" "SEC-1: queued for one retry"
+  case $stdout in *"added to the footprint"*) fail "printed a false footprint message: $stdout" ;; esac
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| queued |"
+}
+
+test_needs_with_new_file_queues_the_issue() {
+  ingest_blocked_with_needs "a.sh, d.sh"
+  assert_contains "$stdout" 'SEC-1: queued, with `d.sh` added to the footprint'
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| queued | `a.sh`, `d.sh` |'
+}
+
+# Runs SEC-1 and ingests blocked returns until it is blocked. The second return has TESTS value $1.
+ingest_blocked_with_tests() {
+  ingest_blocked_with_needs "a.sh"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: %s\nNOTE: stuck again\n' "$1" \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+}
+
+test_blocked_block_omits_tests_that_did_not_run() {
+  ingest_blocked_with_tests "npm test — not run (no tests asked)"
+  case $(cat "$SANDBOX/report.md") in *"Tests:"*) fail "blocked block lists tests that did not run" ;; esac
+}
+
+test_blocked_block_keeps_tests_that_ran() {
+  ingest_blocked_with_tests "npm test — failed"
+  assert_contains "$(cat "$SANDBOX/report.md")" "Tests: npm test — failed"
+}
+
+# Ingests two confirmed validations whose FOOTPRINT lines are $1 and $2, then runs a wave.
+wave_for_footprints() {
+  write_report_two_issues
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: %s\nREASON: r\n' "$1" \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  printf 'ID: SEC-2\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: %s\nREASON: r\n' "$2" \
+    > "$SANDBOX/report.returns/SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+}
+
+write_report_two_issues() {
+  printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n\n### [SEC-1] First\n- **Severity:** Major\n\n### [SEC-2] Second\n- **Severity:** Major\n' \
+    > "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+}
+
+test_footprint_spellings_of_one_file_land_in_different_waves() {
+  wave_for_footprints 'src/a.js:40-52, test/a.test.js' './src/a.js'
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '`src/a.js`, `test/a.test.js`'
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "UNIT SEC-1"
+  case $stdout in *"UNIT SEC-2"*) fail "both spellings of src/a.js ran in one wave: $stdout" ;; esac
+  assert_contains "$stdout" "Queued after this wave: 1"
+}
+
+test_absolute_footprint_path_is_rejected() {
+  wave_for_footprints '/repo/src/a.js' 'b.js'
+  [ "$status" -ne 0 ] || fail "an absolute FOOTPRINT path was accepted"
+  assert_contains "$stderr" "FOOTPRINT"
+}
+
+test_footprint_entry_with_whitespace_is_rejected() {
+  wave_for_footprints 'a.js and b.js' 'c.js'
+  [ "$status" -ne 0 ] || fail "a FOOTPRINT entry with spaces was accepted"
+}
+
+# Ingests a fixed return for SEC-1 whose FILES line is $1.
+ingest_fixed_with_files() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: %s\nTESTS: t1 — passed\nNOTE: already present\n' "$1" \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+}
+
+test_fixed_with_files_none_is_accepted_and_recorded() {
+  ingest_fixed_with_files "none"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: fixed"
+  assert_contains "$(cat "$SANDBOX/report.md")" "Changed: none."
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| fixed | — |"
+}
+
+test_fixed_with_empty_files_is_rejected() {
+  ingest_fixed_with_files ""
+  [ "$status" -ne 0 ] || fail "an empty FILES was accepted for a fixed issue"
+  assert_contains "$stdout$stderr" "FILES is empty"
+}
+
+test_files_none_on_repeat_fix_keeps_first_fix_record() {
+  write_fixed_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=in-progress
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: none\nTESTS: t2 — passed\nNOTE: nothing left\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" "Changed: \`a.sh\`, \`c.sh\`."
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| fixed | `a.sh`, `c.sh` |'
+}
+
+# Writes a report of three issues with no Group bullets, queues them with notes $1, $2, and $3.
+write_noted_report() {
+  {
+    printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n'
+    for id in STY-5 STY-9 PERF-5; do
+      printf '\n### [%s] Title\n- **Severity:** Minor\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n\n- **Validation:** confirmed\n  - Evidence: e\n' "$id"
+    done
+  } > "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  local id note i=0
+  for id in STY-5 STY-9 PERF-5; do
+    i=$((i + 1))
+    eval "note=\${$i}"
+    run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" "$id" status=queued "note=$note"
+    assert_status 0
+  done
+}
+
+test_wave_joins_rows_whose_notes_name_a_group() {
+  write_noted_report 'Group: STY-9.' 'Group: STY-5.' 'Unrelated.'
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "UNIT STY-5, STY-9"
+}
+
+test_wave_ignores_ids_outside_the_group_sentence_of_a_note() {
+  write_noted_report 'PERF-5 edits the same lines.' 'Unrelated.' 'Unrelated.'
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  case $stdout in *"UNIT STY-5, "*) fail "an ID outside a Group sentence joined rows: $stdout" ;; esac
+  assert_contains "$stdout" "UNIT STY-5"
+}
+
+test_note_append_keeps_escaped_pipe_single() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=queued note=- <<'EOF2'
+User chose A (TTL | LRU).
+EOF2
+  assert_status 0
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=queued note+=- <<'EOF2'
+Partial fix may exist.
+EOF2
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" \
+    '| queued | — | User chose A (TTL \| LRU). Partial fix may exist. |'
+}
+
+test_note_append_replaces_placeholder() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 note+="Partial fix may exist."
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" '| open | — | Partial fix may exist. |'
+}
+
+test_rewrite_keeps_the_report_file_mode() {
+  write_report
+  chmod 640 "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=skipped reason=r
+  assert_status 0
+  case "$(ls -l "$SANDBOX/report.md")" in
+    -rw-r-----*) ;;
+    *) fail "the report lost its file mode: $(ls -l "$SANDBOX/report.md")" ;;
+  esac
+}
+
+test_load_keeps_unchanged_report_file() {
+  write_report
+  before="$(ls -i "$SANDBOX/report.md")"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  [ "$(ls -i "$SANDBOX/report.md")" = "$before" ] || fail "load replaced an unchanged report"
+}
+
+test_set_note_escapes_every_pipe() {
+  write_report
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 note=- <<'EOF2'
+a|b||c and |lead and trail| and none
+EOF2
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" \
+    '| open | — | a\|b\|\|c and \|lead and trail\| and none |'
+}
+
+# Prints the keys of the first fenced block under "## Return Format" in file $1, one per line.
+template_keys() {
+  awk '/^## Return Format/ { on = 1 } on && /^```/ { if (inb) exit; inb = 1; next } inb && /^[A-Z]+:/ { sub(/:.*/, ""); print }' "$1"
+}
+
+# Prints the alternatives of template field $2 in file $1, one per line.
+template_values() {
+  awk -v k="$2" '/^## Return Format/ { on = 1 } on && index($0, k ": ") == 1 { sub(/^[A-Z]+: /, ""); n = split($0, a, " \\| "); for (i = 1; i <= n; i++) print a[i]; exit }' "$1"
+}
+
+test_return_format_keys_match_read_return() {
+  local accepted keys key
+  accepted="$(sed -n 's/^    if (key ~ \/^(\(.*\))\$\/) {$/\1/p' "$REPO/$TRIAGE" | tr '|' '\n' | sort)"
+  [ -n "$accepted" ] || fail "could not read the key list from read_return"
+  keys="$( { template_keys "$REPO/skills/resolve-review/VALIDATOR.md"; template_keys "$REPO/skills/resolve-review/FIXER.md"; } | sort -u)"
+  [ -n "$keys" ] || fail "found no template keys"
+  for key in $keys; do
+    case $'\n'"$accepted"$'\n' in *$'\n'"$key"$'\n'*) ;; *) fail "read_return does not accept $key from a template" ;; esac
+  done
+  for key in $accepted; do
+    case $'\n'"$keys"$'\n' in *$'\n'"$key"$'\n'*) ;; *) [ "$key" = NEEDS ] || fail "no template holds $key" ;; esac
+  done
+}
+
+test_template_verdict_judgment_and_risk_values_are_ingested() {
+  local v verdicts judgments risks j r
+  verdicts="$(template_values "$REPO/skills/resolve-review/VALIDATOR.md" VERDICT)"
+  judgments="$(template_values "$REPO/skills/resolve-review/VALIDATOR.md" JUDGMENT)"
+  risks="$(template_values "$REPO/skills/resolve-review/VALIDATOR.md" RISK)"
+  [ -n "$verdicts" ] && [ -n "$judgments" ] && [ -n "$risks" ] || fail "found no template values"
+  for v in $verdicts; do
+    write_report
+    printf 'ID: SEC-1\nVERDICT: %s\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh\nREASON: r\nFIX: use z\n' "$v" \
+      > "$SANDBOX/report.returns/SEC-1.txt"
+    run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+    assert_status 0
+  done
+  for j in $judgments; do
+    write_report
+    printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: %s\nRISK: low\nFOOTPRINT: a.sh\nREASON: r\nOPTIONS:\n  A. a\n  B. b\nRECOMMEND: A — r\n' "$j" \
+      > "$SANDBOX/report.returns/SEC-1.txt"
+    run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+    assert_status 0
+  done
+  for r in $risks; do
+    write_report
+    printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: %s\nFOOTPRINT: a.sh\nREASON: r\n' "$r" \
+      > "$SANDBOX/report.returns/SEC-1.txt"
+    run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+    assert_status 0
+  done
+}
+
+test_skill_names_the_strings_that_triage_prints() {
+  local skill
+  skill="$(cat "$REPO/skills/resolve-review/SKILL.md")"
+  write_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "No queued issues."
+  assert_contains "$skill" "No queued issues."
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_contains "$stdout" "RETURNS="
+  assert_contains "$skill" "RETURNS=<path>"
+}
+
+test_unknown_key_in_a_return_is_rejected() {
+  write_report
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh\nREASON: r\nSCOPE: wide\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  [ "$status" -ne 0 ] || fail "a SCOPE: line was accepted"
+  assert_contains "$stderr" "SCOPE"
+}
+
+test_prose_continuation_lines_are_not_keys() {
+  write_report
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh\nREASON: first part\n  Note: see a.sh:3, which says so; e.g. x: y\nmore text\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" "first part Note: see a.sh:3, which says so; e.g. x: y more text"
+}
+
+# Writes a report with SEC-1 and SEC-2 in one wave unit, and SEC-3 left open. Runs wave.
+write_two_row_unit() {
+  {
+    printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n'
+    for id in SEC-1 SEC-2 SEC-3; do
+      printf '\n### [%s] Title\n- **Severity:** Minor\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n\n- **Validation:** confirmed\n  - Evidence: e\n' "$id"
+    done
+  } > "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-1 status=queued note='Group: SEC-2.'
+  assert_status 0
+  run bash "$REPO/$TRIAGE" set "$SANDBOX/report.md" SEC-2 status=queued note='Group: SEC-1.'
+  assert_status 0
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+}
+
+fixed_block() {
+  printf 'ID: %s\nSTATUS: fixed\nFILES: a.sh\nTESTS: t — passed\nNOTE: done\n' "$1"
+}
+
+test_wave_names_multi_row_return_with_plus() {
+  write_two_row_unit
+  assert_contains "$stdout" "UNIT SEC-1, SEC-2"
+  assert_contains "$stdout" "return: $SANDBOX/report.returns/SEC-1+SEC-2.txt"
+}
+
+test_multi_row_return_is_applied_to_every_row() {
+  write_two_row_unit
+  { fixed_block SEC-1; fixed_block SEC-2; } > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: fixed"
+  assert_contains "$stdout" "SEC-2: fixed"
+  assert_missing "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+}
+
+test_block_spanning_two_rows_is_rejected() {
+  write_two_row_unit
+  local before
+  before="$(cat "$SANDBOX/report.md")"
+  fixed_block 'SEC-1, SEC-2' > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  [ "$status" -eq 3 ] || fail "expected exit 3 for a rejected file, got $status"
+  assert_contains "$stderr" "spans more than one row"
+  [ "$(cat "$SANDBOX/report.md")" = "$before" ] || fail "a rejected file changed the report"
+  [ -f "$SANDBOX/report.returns/SEC-1+SEC-2.txt" ] || fail "the rejected file was deleted"
+}
+
+test_stray_block_for_another_row_is_rejected() {
+  write_two_row_unit
+  local before
+  before="$(cat "$SANDBOX/report.md")"
+  printf 'ID: SEC-3\nVERDICT: rejected\nREASON: planted\n' > "$SANDBOX/stray.txt"
+  { fixed_block SEC-1; fixed_block SEC-2; cat "$SANDBOX/stray.txt"; } \
+    > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  [ "$status" -ne 0 ] || fail "a stray block was accepted"
+  [ "$(cat "$SANDBOX/report.md")" = "$before" ] || fail "a rejected file changed the report"
+  assert_contains "$(cat "$SANDBOX/report.md")" "| SEC-3 | Title | — | — | — | open |"
+}
+
+test_return_missing_a_named_row_is_rejected() {
+  write_two_row_unit
+  fixed_block SEC-1 > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md"
+  [ "$status" -ne 0 ] || fail "a file missing a named row was accepted"
+}
+
+test_load_merged_heading_form_is_one_row() {
+  write_report
+  sed -i 's/^### \[SEC-1\] Title/### [SEC-1] [SEC-2] Merged title/' "$SANDBOX/report.md"
+  rm -rf "$SANDBOX/report.returns"
+  sed -i '/^| SEC-1/d' "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(cat "$SANDBOX/report.md")" "| SEC-1, SEC-2 | Merged title |"
+}
+
+assert_heading_rejected() {
+  printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n\n%s\n- **Severity:** Major\n' "$1" \
+    > "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  [ "$status" -ne 0 ] || fail "accepted the heading: $1"
+  assert_contains "$stderr" "line 9"
+}
+
+test_load_rejects_comma_separated_heading() {
+  assert_heading_rejected "### [LOG-2, LOG-3] title"
+}
+
+test_load_rejects_unspaced_heading() {
+  assert_heading_rejected "### [LOG-2][LOG-3] title"
+}
+
+test_load_rejects_separator_before_second_id() {
+  assert_heading_rejected "### [LOG-3] / [COM-1] title"
+}
+
+test_ingest_with_one_id_leaves_other_returns_in_place() {
+  write_report_two_issues
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh\nREASON: r\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  printf 'ID: SEC-2\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: b.sh\nREASON: r\n' \
+    > "$SANDBOX/report.returns/SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" SEC-1
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| queued |"
+  assert_contains "$(grep '^| SEC-2 |' "$SANDBOX/report.md")" "| open |"
+  assert_missing "$SANDBOX/report.returns/SEC-1.txt"
+  [ -f "$SANDBOX/report.returns/SEC-2.txt" ] || fail "ingest removed a return file it was not asked for"
+}
+
+test_ingest_with_a_multi_row_name_applies_that_file() {
+  write_two_row_unit
+  { fixed_block SEC-1; fixed_block SEC-2; } > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" 'SEC-1+SEC-2'
+  assert_status 0
+  assert_contains "$stdout" "SEC-2: fixed"
+  assert_missing "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+}
+
+test_ingest_with_a_name_still_rejects_mismatched_ids() {
+  write_two_row_unit
+  fixed_block SEC-1 > "$SANDBOX/report.returns/SEC-1+SEC-2.txt"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" 'SEC-1+SEC-2'
+  [ "$status" -eq 3 ] || fail "expected exit 3, got $status"
+  [ -f "$SANDBOX/report.returns/SEC-1+SEC-2.txt" ] || fail "the rejected file was deleted"
+}
+
+test_ingest_with_a_missing_name_fails() {
+  write_report
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" SEC-1
+  [ "$status" -ne 0 ] || fail "a missing return file was accepted"
+  assert_contains "$stderr" "no return file"
+}
+
+test_ingest_rejects_a_name_with_a_path() {
+  write_report
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" '../report'
+  [ "$status" -ne 0 ] || fail "a path was accepted as a name"
+}
+
+test_wave_requires_a_size() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md"
+  [ "$status" -ne 0 ] || fail "wave ran without a size"
+}
+
+test_wave_one_starts_at_most_one_unit() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 1
+  assert_status 0
+  assert_contains "$stdout" "UNIT SEC-1"
+  case $stdout in *"UNIT SEC-2"*) fail "wave 1 started two units: $stdout" ;; esac
+  assert_contains "$stdout" "Queued after this wave: 1"
+}
+
+test_wave_skips_a_unit_that_clashes_with_an_in_progress_unit() {
+  wave_for_footprints 'a.sh' 'a.sh, b.sh'
+  assert_status 0
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 1
+  assert_status 0
+  assert_contains "$stdout" "UNIT SEC-1"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 3
+  assert_status 0
+  case $stdout in *"UNIT SEC-2"*) fail "a unit sharing a file with an in-progress unit started: $stdout" ;; esac
+  assert_contains "$stdout" "No queued unit can start"
+  assert_contains "$(grep '^| SEC-2 |' "$SANDBOX/report.md")" "| queued |"
+}
+
+test_wave_with_free_slots_starts_a_unit_with_no_clash() {
+  wave_for_footprints 'a.sh' 'b.sh'
+  assert_status 0
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 1
+  assert_status 0
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 1
+  assert_status 0
+  assert_contains "$stdout" "UNIT SEC-2"
+}
+
+test_first_blocked_return_queues_a_retry_with_the_note() {
+  ingest_blocked_with_needs "a.sh"
+  local row
+  row="$(grep '^| SEC-1 |' "$SANDBOX/report.md")"
+  assert_contains "$row" "| queued |"
+  assert_contains "$row" "Retry after a blocked return. The first fixer wrote: stuck"
+  case $(cat "$SANDBOX/report.md") in *"Resolution:"*) fail "a first block wrote a resolution block" ;; esac
+}
+
+test_wave_prints_the_session_default_model_for_a_retry() {
+  ingest_blocked_with_needs "a.sh"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "UNIT SEC-1"
+  assert_contains "$stdout" "model: session default"
+  assert_contains "$stdout" "The first fixer wrote: stuck"
+}
+
+test_wave_prints_no_model_line_for_a_first_attempt() {
+  write_validated_report
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  case $stdout in *"model:"*) fail "a first attempt printed a model line: $stdout" ;; esac
+}
+
+test_second_blocked_return_sets_blocked() {
+  ingest_blocked_with_tests "t2 — failed"
+  assert_contains "$stdout" "SEC-1: blocked. stuck again"
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| blocked |"
+  assert_contains "$(cat "$SANDBOX/report.md")" "Reason: stuck again"
+}
+
+test_retry_marker_survives_a_resumed_session() {
+  ingest_blocked_with_needs "a.sh"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "The first fixer wrote: stuck"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_contains "$stdout" "model: session default"
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: t — failed\nNOTE: again\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run bash "$REPO/$TRIAGE" load "$SANDBOX/report.md"
+  run bash "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" SEC-1
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| blocked |"
+}
+
+test_needs_requeue_keeps_the_mid_size_model() {
+  ingest_blocked_with_needs "a.sh, d.sh"
+  run bash "$REPO/$TRIAGE" wave "$SANDBOX/report.md" 4
+  assert_status 0
+  case $stdout in *"model:"*) fail "a NEEDS requeue printed a model line: $stdout" ;; esac
+}

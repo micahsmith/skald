@@ -12,7 +12,7 @@ set -euo pipefail
 # <target> defaults to the working tree of the current directory.
 
 usage() {
-  sed -n '4,12p' "$0" | sed 's/^# //' >&2
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; f = 1; next } f { exit }' "$0" >&2
   exit 2
 }
 

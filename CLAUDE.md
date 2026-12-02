@@ -1,6 +1,10 @@
 ## Overview
 
-This repository is a library of skills for AI agents. There is no build/test capability available.
+This repository is a library of skills for AI agents.
+
+- `bash scripts/test.sh` runs the tests.
+- `bash scripts/build-plugin.sh` builds the plugin into `target/plugin`. For local use, load that
+  build with `claude --plugin-dir target/plugin`.
 
 ## Style
 
@@ -23,6 +27,12 @@ Hooks that ship as part of the plugin are located in `hooks`.
   to reduce complexity.
 - Before writing or editing a skill, read `skills/write-skill/GUIDELINES.md`. Every skill MUST
   follow it.
+- A skill MUST NOT refer to files outside its own folder. Skills share content in two ways:
+  - The text of a shared block lives in `shared-blocks/<name>.md`. A skill file holds an empty
+    marker pair in its place: the line `<!-- shared: <name> -->`, then the line
+    `<!-- end shared -->`. The build fills in the text.
+  - A skill shares a whole file through a relative symlink. Its target MUST be inside `skills/` or
+    `hooks/`.
 - Skills that write files MUST try to resolve save location using the same convention. These
   skills MUST NOT use `mktemp` or a system temp directory outside a bundled script. Instructions
   on file path resolution MUST be duplicated inline for any skill that writes files. Any change to

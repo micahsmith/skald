@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+# Usage: test.sh [FILE...]
+#   Runs every test_<name> function in each FILE, or in every tests/test-*.sh file when no FILE is
+#   given. Each test runs in its own subshell, inside a new folder that $SANDBOX names, with
+#   tests/lib.sh loaded. $REPO names the repository root. The script exits 0 only when at least one
+#   test ran and every test passed.
+
+# A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
+unset CDPATH
+
+# Variables that name a repository make the tests' git commands act on the caller's repository, as in
+# a git hook.
+while IFS= read -r git_var; do unset "$git_var"; done < <(git rev-parse --local-env-vars)
+unset GIT_NAMESPACE
+
+REPO=$(cd "$(dirname "$0")/.." && pwd -P)
+export REPO
+
+# Runs inside a command substitution, so the test's state and its exit end with that subshell.
+run_test() {
+  SANDBOX=$(cd "$1" && pwd -P) || exit 1
+  cd "$SANDBOX" || exit 1
+  export SANDBOX HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX/.config"
+  export GIT_CONFIG_GLOBAL="$SANDBOX/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+  printf '[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n' \
+    > "$SANDBOX/.gitconfig"
+  . "$REPO/tests/lib.sh"
+  . "$2"
+  set -e
+  "test_$3"
+}
+
+if [ "$#" -eq 0 ]; then
+  cd "$REPO" || exit 1
+  set -- tests/test-*.sh
+fi
+
+passed=0
+failed=0
+sandbox=
+trap '[ -z "$sandbox" ] || rm -rf "$sandbox"' EXIT
+
+for file in "$@"; do
+  path=$(cd "$(dirname "$file")" 2>/dev/null && pwd -P)/$(basename "$file")
+  if ! listing=$( (. "$REPO/tests/lib.sh" && . "$path" && declare -F) 2>&1 ); then
+    failed=$((failed + 1))
+    printf 'FAIL %s load\n%s\n' "$file" "$listing"
+    continue
+  fi
+  names=$(printf '%s\n' "$listing" | awk '$1 == "declare" && $3 ~ /^test_/ { print substr($3, 6) }')
+
+  for name in $names; do
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/skald-test.XXXXXX") || exit 1
+    output=$(run_test "$sandbox" "$path" "$name" 2>&1)
+    status=$?
+    rm -rf "$sandbox"
+    sandbox=
+
+    if [ "$status" -eq 0 ]; then
+      passed=$((passed + 1))
+      printf 'ok %s %s\n' "$file" "$name"
+    else
+      failed=$((failed + 1))
+      printf 'FAIL %s %s\n' "$file" "$name"
+      [ -z "$output" ] || printf '%s\n' "$output"
+    fi
+  done
+done
+
+printf '%d passed, %d failed\n' "$passed" "$failed"
+[ "$failed" -eq 0 ] && [ "$passed" -gt 0 ]
