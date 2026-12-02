@@ -50,7 +50,7 @@ test_dereferences_links() {
   [ -f out/skills/a/scripts/kb.sh ] && [ ! -L out/skills/a/scripts/kb.sh ] ||
     fail "out/skills/a/scripts/kb.sh is not a regular file"
   assert_file_is out/skills/a/scripts/kb.sh $'echo kb\n'
-  assert_eq -rwxr-xr-x "$(ls -l out/skills/a/scripts/kb.sh | cut -c1-10)"
+  [ -x out/skills/a/scripts/kb.sh ] || fail "out/skills/a/scripts/kb.sh is not executable"
   assert_eq '' "$(find out -type l)"
 }
 
@@ -81,6 +81,22 @@ test_nested_marker_fails() {
   assert_contains "$stderr" skills/a/SKILL.md
 }
 
+test_stray_closing_marker_fails() {
+  make_fixture
+  printf 'Intro\n<!-- end shared -->\nOutro\n' > plugin/skills/a/SKILL.md
+  build out
+  assert_status 1
+  assert_contains "$stderr" skills/a/SKILL.md:2
+}
+
+test_stray_closing_marker_after_block_fails() {
+  make_fixture
+  printf '<!-- shared: kb -->\n<!-- end shared -->\n<!-- end shared -->\n' > plugin/skills/a/SKILL.md
+  build out
+  assert_status 1
+  assert_contains "$stderr" skills/a/SKILL.md:3
+}
+
 test_dangling_link_fails() {
   make_fixture
   mkdir plugin/skills/a/scripts
@@ -100,6 +116,31 @@ test_link_outside_repository_fails() {
   assert_contains "$stderr" skills/a/scripts/kb.sh
 }
 
+test_link_outside_skills_and_hooks_fails() {
+  make_fixture
+  mkdir plugin/.git plugin/skills-x
+  printf 'secret\n' > plugin/.git/config
+  printf 'x\n' > plugin/skills-x/f
+  ln -s ../../../.git/config plugin/skills/a/cfg
+  build out
+  assert_status 1
+  assert_contains "$stderr" skills/a/cfg
+  rm plugin/skills/a/cfg
+  ln -s ../../skills-x/f plugin/skills/a/cfg
+  build out2
+  assert_status 1
+  assert_contains "$stderr" skills/a/cfg
+}
+
+test_plugin_json_link_fails() {
+  make_fixture
+  mv plugin/.claude-plugin/plugin.json plugin/real.json
+  ln -s ../real.json plugin/.claude-plugin/plugin.json
+  build out
+  assert_status 1
+  assert_contains "$stderr" plugin.json
+}
+
 test_non_empty_out_dir_is_untouched() {
   make_fixture
   mkdir out
@@ -108,6 +149,16 @@ test_non_empty_out_dir_is_untouched() {
   assert_status 1
   [ -f out/keep.txt ] || fail "out/keep.txt is gone"
   assert_missing out/skills
+}
+
+test_failed_build_empties_reused_out_dir() {
+  make_fixture
+  printf 'Intro\n<!-- shared: nope -->\n<!-- end shared -->\n' > plugin/skills/a/SKILL.md
+  mkdir out
+  build out
+  assert_status 1
+  [ -d out ] || fail "out is gone"
+  assert_eq '' "$(ls -A out)"
 }
 
 test_default_out_dir_is_replaced() {

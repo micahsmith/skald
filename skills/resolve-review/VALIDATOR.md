@@ -121,7 +121,7 @@ ID: <issue ID>
 VERDICT: confirmed | confirmed-alt | rejected | unclear
 JUDGMENT: mechanical | choice | design
 RISK: low | medium | high
-FOOTPRINT: <comma-separated file paths>
+FOOTPRINT: <comma-separated file paths, relative to the repository root>
 GROUP: <IDs of issues with the same root cause> | none
 REASON: <one or two sentences: the evidence that decided the verdict and the risk; name the file, line, or test>
 FIX: <one to three sentences: the fix to apply, with the files it edits named>

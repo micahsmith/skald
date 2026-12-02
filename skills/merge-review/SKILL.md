@@ -99,7 +99,7 @@ update the report:
 
 - Add an `EXT` column to the Summary table if the table has none, and update the counts.
 - Add each Blocking `EXT` issue to the list of blocking issues in the Summary.
-- If the report has a triage table, add a row per new issue with status `open`.
+- Leave the triage table alone. `resolve-review` adds a row for each new issue.
 - Delete each "Considered, Not Reported" row that a converter received. Update any row counts that
   the report states for the table.
 

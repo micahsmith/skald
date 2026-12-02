@@ -45,6 +45,8 @@ source_problems() {
             if (filled)
               print path ":" start ": the marker pair holds text, but the build fills it from shared-blocks/" name ".md"
             inside = 0
+          } else if (line == "<!-- end shared -->") {
+            print path ":" n ": a closing marker has no opening marker"
           } else if (inside) {
             filled = 1
           }
@@ -55,7 +57,7 @@ source_problems() {
       function check_portable(path,    line, n, i) {
         while ((getline line < path) > 0) {
           n++
-          for (i = 1; i <= 4; i++) {
+          for (i = 1; i in banned; i++) {
             if (index(line, banned[i])) {
               print path ":" n ": \"" banned[i] "\" " reason[i]
               close(path)
@@ -173,6 +175,14 @@ test_unclosed_marker_fails() {
   edit src/skills/deep-review/SKILL.md '$0 != "<!-- end shared -->"'
   check src
   assert_one_problem skills/deep-review/SKILL.md
+}
+
+test_stray_closing_marker_fails() {
+  copy_source
+  edit src/skills/deep-review/SKILL.md '{ print } END { print "<!-- end shared -->" }'
+  check src
+  assert_one_problem skills/deep-review/SKILL.md
+  assert_contains "$stdout" "closing marker has no opening marker"
 }
 
 test_duplicate_file_fails() {

@@ -10,6 +10,11 @@ set -uo pipefail
 # A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
 unset CDPATH
 
+# Variables that name a repository make the tests' git commands act on the caller's repository, as in
+# a git hook.
+while IFS= read -r git_var; do unset "$git_var"; done < <(git rev-parse --local-env-vars)
+unset GIT_NAMESPACE
+
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 export REPO
 

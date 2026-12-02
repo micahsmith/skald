@@ -22,9 +22,10 @@ order:
 2. Remove every earlier installation of `code-skillset`, including cached copies and any `skald` or
    `cc-loadout` marketplace entry. Leave everything else in place.
 3. Install at the user level, using the native install mechanism of the agent you are running in:
-   - If the agent supports Claude Code plugin marketplaces, add the repository as the `skald`
-     marketplace by its HTTPS URL. Then install `code-skillset@skald`. This step also installs the
-     hooks.
+   - If the agent supports Claude Code plugin marketplaces, add `https://github.com/micahsmith/skald`
+     as the `skald` marketplace, with no branch suffix. The marketplace file is on the default
+     branch, not in the `dist` fetch. Then install `code-skillset@skald`. This step also installs
+     the hooks.
    - Otherwise, install each directory under `skills/` of the `dist` commit as a skill. Keep each
      directory name and its contents unchanged. Then register the hooks in `hooks/` of the same
      commit with the agent's equivalent of a session-start hook. If the agent has no equivalent,

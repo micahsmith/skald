@@ -42,11 +42,12 @@ resolve_link() {
 
 check_links() {
   local link
+  [ ! -L "$ROOT/.claude-plugin/plugin.json" ] || die ".claude-plugin/plugin.json: the file is a link"
   (cd "$ROOT" && find hooks skills -type l) | while IFS= read -r link; do
     [ -e "$ROOT/$link" ] || die "$link: the link target is missing"
     case $(resolve_link "$ROOT/$link") in
-      "$ROOT"/*) ;;
-      *) die "$link: the link target is outside the repository" ;;
+      "$ROOT"/skills/*|"$ROOT"/hooks/*) ;;
+      *) die "$link: the link target is outside skills/ and hooks/" ;;
     esac
   done
 }
@@ -56,7 +57,7 @@ fill_blocks() {
   (cd "$OUT" && find . -type f -name '*.md') | while IFS= read -r path; do
     path=${path#./}
     # awk would add a missing final newline, so files without markers skip it and stay unchanged.
-    grep -qE "$OPENING" "$OUT/$path" || continue
+    grep -qE "$OPENING|^<!-- end shared -->$" "$OUT/$path" || continue
     awk -v file="$path" -v blocks="$ROOT/shared-blocks" -v opening="$OPENING" '
       function fail(line, message) {
         printf "build-plugin: %s:%d: %s\n", file, line, message > "/dev/stderr"
@@ -90,6 +91,7 @@ fill_blocks() {
         inside = 0
         next
       }
+      $0 == "<!-- end shared -->" { fail(NR, "a closing marker has no opening marker") }
       inside { next }
       { print }
       END {
@@ -108,7 +110,7 @@ on_exit() {
   [ "$?" -ne 0 ] || return 0
   case $out_state in
     made) rm -rf "$OUT" ;;
-    reused) rm -rf "$OUT/.claude-plugin" "$OUT/hooks" "$OUT/skills" ;;
+    reused) find -H "$OUT" -mindepth 1 -maxdepth 1 -exec rm -rf {} + ;;
   esac
   exit 1
 }

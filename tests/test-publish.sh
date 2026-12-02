@@ -22,7 +22,7 @@ publish() {
   run bash "$REPO/scripts/publish-plugin.sh" "$SANDBOX/build" dist "$1"
 }
 
-# Performs test 1's publish from a second clone, as an earlier CI run would. The clone under test
+# Publishes the build to dist from a second clone, as an earlier CI run would. The clone under test
 # then holds no copy of dist, so its own publish has to fetch dist. Sets $first to the new tip.
 publish_first() {
   make_fixture

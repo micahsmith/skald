@@ -47,14 +47,18 @@ because `git` would also discard changes that belong to the user.
 
 ## Return Format
 
-Write one block per issue, and nothing else, to the return path in your prompt. Then reply with
+Write one block per row of the unit, and nothing else, to the return path in your prompt. A merged
+row, such as `LOG-2, DES-2`, is one row, so write its IDs on one `ID:` line. Never write a block for
+another row. Then reply with
 only `done`.
 
 ```text
 ID: <issue ID>
 STATUS: fixed | blocked
-FILES: <comma-separated paths of the files you changed or created>
+FILES: <comma-separated paths, relative to the repository root, of the files you changed or created> | none
 TESTS: <command> — passed | failed | not run (<reason>)
-NEEDS: <existing files outside your footprint that the fix needs> | none
+NEEDS: <existing files outside your footprint that the fix needs, as paths relative to the repository root> | none
 NOTE: <two to four sentences: what changed and where, or why the issue is blocked>
 ```
+
+Write `FILES: none` only when the fix was already present and you changed nothing.

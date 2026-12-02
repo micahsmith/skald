@@ -19,6 +19,7 @@ assert_status() {
   [ "$status" -eq "$1" ] || fail "expected exit $1, got $status. stderr: $stderr"
 }
 
+# Arguments are expected then actual, unlike assert_contains, which takes the text then the needle.
 assert_eq() {
   [ "$1" = "$2" ] || fail "$(printf 'expected:\n%s\nactual:\n%s' "$1" "$2")"
 }

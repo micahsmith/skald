@@ -141,7 +141,8 @@ The six focuses:
   For each rule in those files that requires a test, the style reviewer MUST find the changed code
   that the rule covers. The reviewer reports each piece of that code that has no such test.
 
-On top of their passes, the logic, compatibility, and design reviewers MUST apply the scenario rule:
+On top of their passes, each reviewer whose issue ID prefix the Issue Format section lists as
+requiring a Failure Scenario MUST apply the scenario rule:
 
 1. For each candidate problem, write the concrete scenario. For a logic, edge case, or error
    handling problem, write the input or state, then the wrong output or crash. For an intent or
@@ -185,8 +186,9 @@ heading.
 
 Collate, deduplicate, and organize the six reports. Do not overrule a reviewer: every issue a
 reviewer flags MUST reach the final report. Merge an issue raised by several reviewers into a single
-entry that names every ID which reported it. A merged entry MUST have a single Context block and at
-most one Failure Scenario. Rewrite each rather than concatenating versions from each reviewer.
+entry that names every ID which reported it. A merged entry MUST have the heading
+`### [A] [B] <title>`, with each ID in its own brackets and one space between them. A merged entry
+MUST have a single Context block and at most one Failure Scenario. Rewrite each rather than concatenating versions from each reviewer.
 
 Collect the "Considered, Not Reported" rows of all six reports into one table. Add a `Reviewer`
 column that names the focus. Merge rows that describe the same candidate, and name every reviewer
@@ -243,8 +245,8 @@ Group issues by severity, blocking first. Open each report with a 2-3 sentence s
 The final report MUST use this format:
 
 1. **What This Branch Does.** The first pass summary from step 2.
-2. **Summary.** A table of issue counts per severity per focus followed by the list of blocking
-   issues.
+2. **Summary.** Under the heading `## Summary` (level 2, no number), a table of issue counts per
+   severity per focus followed by the list of blocking issues.
 3. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
    its ID and focus tag.
 4. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason: `Accepted by

@@ -36,7 +36,7 @@ listed=0
 git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null || listed=$?
 case $listed in
   0)
-    git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+    git fetch --quiet --depth 1 origin "+refs/heads/$branch:refs/remotes/origin/$branch"
     parent=$(git rev-parse --verify "refs/remotes/origin/$branch^{commit}")
     ;;
   2) parent= ;;
