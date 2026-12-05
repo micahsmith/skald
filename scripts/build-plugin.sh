@@ -142,6 +142,7 @@ fi
 mkdir "$OUT/.claude-plugin"
 cp "$ROOT/.claude-plugin/plugin.json" "$OUT/.claude-plugin/plugin.json"
 cp -RL "$ROOT/hooks" "$ROOT/skills" "$OUT"
+find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 fill_blocks
 
