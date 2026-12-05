@@ -13,6 +13,7 @@ statuses.
 - You MUST NOT read source code, so that your context stays small. You MAY read the report, `git`
   status output, and test output.
 - You alone edit the report, and only with `scripts/triage.py`. Run the script; do not read it.
+- The skill runs `python3 scripts/triage.py`, which needs Python 3.11 or later.
 - Record each change in the report as soon as it happens, so that a fresh session can resume from
   the report alone.
 - All fixes land in the shared working tree. You MUST NOT commit, stage, stash, or switch branches.
@@ -151,38 +152,34 @@ git ls-files --others --exclude-standard | grep rrtmp
 
 Start the first fixers as soon as validation ends. Do not wait for the user.
 
-Keep fixers running as a pool. Run `python3 scripts/triage.py load <report-path>` to list the rows.
-A unit is a set of `queued` rows linked by `group:` lines. Every other `queued` row is its own unit.
-Start units until the cap in the Rules is reached. A unit MUST NOT share a file in Files Touched
-with another running unit. A unit whose Files Touched is `—` runs alone. Before a fixer starts,
-run `python3 scripts/triage.py set <report-path> <ID> status=in-progress` for each row of its unit.
+Keep fixers running as a pool. Run `python3 scripts/triage.py start <report-path> <free>`, where
+`<free>` is the cap in the Rules minus the fixers still running. It joins grouped `queued` rows into
+units, starts at most `<free>` units that share no file with a running unit, sets their rows to
+`in-progress`, and prints each started unit.
 
-Start one fixer per unit. Each fixer SHOULD run on a mid-size model (such as Sonnet) when the
-harness can choose one. If a row's Note holds `Retry after a blocked return.`, the unit runs on the
-session default model instead. Give each fixer:
+Start one fixer per printed unit, on the model in its `model:` line. `mid-size` means a mid-size
+model (such as Sonnet) when the harness can choose one. `session default` means your own model.
+Give each fixer:
 
 - The absolute path to [FIXER.md](FIXER.md), which the fixer MUST read first.
-- The report path, and the IDs, Note, and Files Touched of each row. Files Touched is the footprint.
-- The return path, `<RETURNS>/<first ID of each row, joined with +>.txt`, such as
-  `<RETURNS>/LOG-2+LOG-3.txt`.
-- The fix to apply to each issue: the option the user chose when the Note names one; otherwise the
-  `Fix` line of the Validation block when the Verdict is `confirmed-alt`; otherwise the proposed
-  solution.
+- The report path, and the unit's lines as `start` printed them. The `return:` line is the return
+  path, and the `files:` lines are the footprint.
+- The fix to apply to each issue: the option the user chose when its `note:` line names one;
+  otherwise its `fix:` line; otherwise the proposed solution.
 - The test commands. If test runs cannot happen at once, tell the fixer to run no tests.
 
 When a fixer returns, run `ingest <report-path> <name>`, where `<name>` is its return file name
-without `.txt`. It sets each issue to `fixed`, `queued`, or `blocked`. Then run `load` again, and
-start the next units. Do not wait for the other fixers. Handle each issue that is not `fixed` as
-follows:
+without `.txt`. It sets each issue to `fixed`, `queued`, or `blocked`. Then run `start` again for
+the free slots. Do not wait for the other fixers. Handle each issue that is not `fixed` as follows:
 
 - **`queued`.** Either the fix needs a file outside the footprint, and `ingest` added the file to
   the footprint, or the unit's first fixer returned `blocked`, and `ingest` appended that fixer's
-  note to the row's Note. A fresh fixer takes the unit when it next starts. The report holds the
+  note to the row's Note. A later `start` gives the unit to a fresh fixer. The report holds the
   retry, so you need not remember it.
 - **`blocked`.** A second fixer also returned `blocked`. Include the issue in the decision batch.
 
-When no queued unit can start, wait for the next return. This step ends when no row is `queued` and
-no fixer is running.
+When `start` prints `No queued unit can start`, wait for the next return. This step ends when
+`start` prints `No queued rows.` and no fixer is running.
 
 ### 5. Ask the User in One Batch
 
@@ -234,13 +231,13 @@ with `skipped`.
 
 After the last fixer returns, run the full test suite yourself.
 
-Attribute each failure to an issue by footprint: match the failing file or test to the files each
-fixer touched, which the triage table lists. Send the failure back to one fixer for that issue, on
-the session default model. Set the issue to `in-progress` first, give the fixer the issue's return
-path, and run `ingest <report-path> <name>` when it returns. If the suite fails again, set the issue to `blocked`, with
-the failing test as the reason. You MUST pass that reason as `reason=-` on stdin, through a quoted
-heredoc. A failure that matches no footprint may predate the fixes. Report it to the user and leave
-it alone.
+Attribute each failure to an issue by footprint: match the failing file or test to the files in each
+row's Files Touched. Send the failure back to one fixer for that issue, on the session default
+model. Set the issue to `in-progress` first, give the fixer `<RETURNS>/<first ID of the row>.txt` as
+its return path, and run `ingest <report-path> <name>` when it returns. If the suite fails again,
+set the issue to `blocked`, with the failing test as the reason. You MUST pass that reason as
+`reason=-` on stdin, through a quoted heredoc. A failure that matches no footprint may predate the
+fixes. Report it to the user and leave it alone.
 
 If the project has no tests, state that in the final summary.
 

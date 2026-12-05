@@ -199,3 +199,14 @@ test_committed_plugin_builds() {
     assert_eq 1 "$(grep -cF '### [SEC-1] <one-line title>' "out/$file")"
   done
 }
+
+test_output_has_no_bytecode_cache() {
+  make_fixture
+  mkdir -p plugin/skills/a/scripts/__pycache__
+  printf 'x\n' > plugin/skills/a/scripts/__pycache__/m.cpython-312.pyc
+  printf 'x = 1\n' > plugin/skills/a/scripts/m.py
+  build out
+  assert_status 0
+  assert_eq '' "$(find out -name __pycache__)"
+  [ -f out/skills/a/scripts/m.py ] || fail "out/skills/a/scripts/m.py is missing"
+}

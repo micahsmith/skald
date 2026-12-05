@@ -10,6 +10,8 @@ on that branch explains how to install it.
 Give the prompt below to your agent. Use the same prompt to install, update, or reinstall. Each run
 replaces any earlier copy, so every run ends in the same state.
 
+The `resolve-review` skill runs `python3 scripts/triage.py`, which needs Python 3.11 or later.
+
 Earlier versions of this prompt installed `skills/` from `main`. Some skill files on `main` now hold
 empty markers in place of shared text. Run the current prompt to switch to `dist`, which holds the
 complete skills.

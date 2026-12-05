@@ -219,7 +219,7 @@ REPORT
   [ "$(grep -c '^| EXT-1' "$SANDBOX/report.md")" -eq 1 ] || fail "second load duplicated the row"
 }
 
-test_load_accepts_report_named_like_an_awk_assignment() {
+test_load_accepts_report_name_with_an_equals_sign() {
   write_report
   mv "$SANDBOX/report.md" "$SANDBOX/OUT=x.md"
   (cd "$SANDBOX" && triage load 'OUT=x.md') >/dev/null 2>&1 || fail "load failed"
@@ -262,6 +262,17 @@ write_fixed_report() {
   run triage ingest "$SANDBOX/report.md"
   assert_status 0
   assert_contains "$(cat "$SANDBOX/report.md")" "Changed: \`a.sh\`, \`c.sh\`."
+}
+
+test_in_progress_is_rejected_unless_the_row_is_queued_fixed_or_in_progress() {
+  write_report
+  local before
+  before="$(cat "$SANDBOX/report.md")"
+  run triage set "$SANDBOX/report.md" SEC-1 status=in-progress
+  assert_status 1
+  assert_contains "$stderr" "SEC-1 is open"
+  assert_contains "$stderr" "queued, fixed, or in-progress"
+  [ "$(cat "$SANDBOX/report.md")" = "$before" ] || fail "the rejected set changed the report"
 }
 
 test_second_fix_keeps_first_fix_record() {
@@ -313,7 +324,7 @@ test_needs_inside_footprint_is_an_ordinary_block() {
 test_needs_with_new_file_queues_the_issue() {
   ingest_blocked_with_needs "a.sh, d.sh"
   assert_contains "$stdout" 'SEC-1: queued, with `d.sh` added to the footprint'
-  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| queued | `a.sh`, `d.sh` |'
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| queued | `a.sh`, `d.sh` | — |'
 }
 
 # Runs SEC-1 and ingests blocked returns until it is blocked. The second return has TESTS value $1.
@@ -391,6 +402,25 @@ test_fixed_with_files_none_is_accepted_and_recorded() {
   assert_status 0
   assert_contains "$stdout" "SEC-1: fixed"
   assert_contains "$(cat "$SANDBOX/report.md")" "Changed: none."
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| fixed | `a.sh` |'
+}
+
+test_files_none_on_an_empty_footprint_keeps_the_dash_through_repeat_fixes() {
+  write_report_two_issues
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| queued | — |"
+  start_rows SEC-1
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: none\nTESTS: t1 — passed\nNOTE: first\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| fixed | — |"
+  run triage set "$SANDBOX/report.md" SEC-1 status=in-progress
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: none\nTESTS: t2 — passed\nNOTE: again\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
   assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| fixed | — |"
 }
 
@@ -409,6 +439,41 @@ test_files_none_on_repeat_fix_keeps_first_fix_record() {
   assert_status 0
   assert_contains "$(cat "$SANDBOX/report.md")" "Changed: \`a.sh\`, \`c.sh\`."
   assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| fixed | `a.sh`, `c.sh` |'
+}
+
+test_return_for_a_queued_row_is_recorded_and_its_file_deleted() {
+  write_validated_report
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: a.sh\nTESTS: t1 — passed\nNOTE: no set call\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: fixed"
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| fixed |'
+  [ ! -e "$SANDBOX/report.returns/SEC-1.txt" ] || fail "the return file was kept"
+}
+
+test_return_for_a_fixed_row_is_recorded_like_a_repeat_fix() {
+  write_fixed_report
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: d.sh\nTESTS: t2 — passed\nNOTE: verify fix\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: fixed"
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '`a.sh`, `c.sh`, `d.sh`'
+  assert_contains "$(cat "$SANDBOX/report.md")" "Note: verify fix"
+}
+
+test_return_for_a_skipped_row_is_still_ignored() {
+  write_validated_report
+  run triage set "$SANDBOX/report.md" SEC-1 status=skipped reason=r
+  assert_status 0
+  printf 'ID: SEC-1\nSTATUS: fixed\nFILES: a.sh\nTESTS: t1 — passed\nNOTE: late\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: ignored"
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" '| skipped |'
+  [ ! -e "$SANDBOX/report.returns/SEC-1.txt" ] || fail "the return file was kept"
 }
 
 # Writes a report of three issues with no Group bullets, queues them with notes $1, $2, and $3.
@@ -459,6 +524,58 @@ test_load_strips_own_ids_from_old_note() {
   assert_group_after STY-5 STY-9
   assert_group_after STY-9 STY-5
   assert_no_group_after PERF-5
+}
+
+# Queues SEC-1 for a retry, so its Note holds the retry marker.
+retry_marked_row() {
+  write_validated_report
+  start_rows SEC-1 SEC-2
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: not run\nNOTE: first stuck\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "Retry after a blocked return."
+}
+
+test_note_replace_keeps_the_retry_marker_so_the_next_block_is_final() {
+  retry_marked_row
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued note=- <<'EOF'
+User chose A.
+EOF
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "User chose A. Retry after a blocked return. The first fixer wrote: first stuck"
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: not run\nNOTE: second stuck\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: blocked."
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| blocked |"
+}
+
+test_empty_note_replace_keeps_only_the_retry_marker() {
+  retry_marked_row
+  run triage set "$SANDBOX/report.md" SEC-1 note=- < /dev/null
+  assert_status 0
+  assert_contains "$(grep '^| SEC-1 |' "$SANDBOX/report.md")" "| Retry after a blocked return. The first fixer wrote: first stuck |"
+}
+
+test_note_replace_without_a_marker_replaces_the_whole_note() {
+  write_report
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued note=Old
+  assert_status 0
+  run triage set "$SANDBOX/report.md" SEC-1 note=New
+  assert_status 0
+  local row
+  row="$(grep '^| SEC-1 |' "$SANDBOX/report.md")"
+  assert_contains "$row" "| New |"
+  case $row in *Old*) fail "the old note survived: $row" ;; esac
+}
+
+test_load_ignores_group_in_fixer_text_after_retry_marker() {
+  write_noted_report 'User chose A. Retry after a blocked return. The first fixer wrote: Stuck. Group: STY-9.' 'Unrelated.' 'Unrelated.'
+  run triage load "$SANDBOX/report.md"
+  assert_status 0
+  assert_no_group_after STY-5
 }
 
 test_load_ignores_ids_outside_the_group_sentence() {
@@ -539,6 +656,21 @@ test_rewrite_keeps_the_report_file_mode() {
   esac
 }
 
+test_rewrite_keeps_the_report_group() {
+  write_report
+  primary="$(id -g)"
+  other=""
+  for g in $(id -G); do
+    [ "$g" != "$primary" ] && other="$g" && break
+  done
+  [ -n "$other" ] || return 0
+  chgrp "$other" "$SANDBOX/report.md" 2>/dev/null || return 0
+  run triage set "$SANDBOX/report.md" SEC-1 status=skipped reason=r
+  assert_status 0
+  after="$(python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_gid)' "$SANDBOX/report.md")"
+  [ "$after" = "$other" ] || fail "the report group changed from $other to $after"
+}
+
 test_load_keeps_unchanged_report_file() {
   write_report
   before="$(ls -i "$SANDBOX/report.md")"
@@ -548,36 +680,70 @@ test_load_keeps_unchanged_report_file() {
 }
 
 test_untouched_rows_and_sections_keep_their_bytes() {
-  write_report_two_issues
-  awk '/^\| SEC-1 \|/ { gsub(/ \| /, "  | ") } { print } /^### \[SEC-1\]/ { s = 1 } s && /^- \*\*Severity/ { print ""; print ""; s = 0 }' \
-    "$SANDBOX/report.md" > "$SANDBOX/padded.md"
-  mv "$SANDBOX/padded.md" "$SANDBOX/report.md"
-  grep '^| SEC-1 ' "$SANDBOX/report.md" > "$SANDBOX/row-before.txt"
-  sed -n '/^### \[SEC-1\]/,/^### \[SEC-2\]/p' "$SANDBOX/report.md" > "$SANDBOX/section-before.txt"
-  assert_file_is "$SANDBOX/row-before.txt" $'| SEC-1  | First  | —  | —  | —  | open  | —  | — |\n'
-  assert_file_is "$SANDBOX/section-before.txt" $'### [SEC-1] First\n- **Severity:** Major\n\n\n\n### [SEC-2] Second\n'
+  cat > "$SANDBOX/report.md" <<'REPORT'
+# Report
+
+## Triage
+
+| ID | Title | Verdict | Judgment | Risk | Status | Files Touched | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SEC-1  | First  | —  | —  | —  | open  | —  | — |
+| SEC-2 | Second | — | — | — | open | — | — |
+
+## Issues
+
+### [SEC-1] First
+- **Severity:** Major
+
+
+
+### [SEC-2] Second
+- **Severity:** Major
+REPORT
   run triage set "$SANDBOX/report.md" SEC-2 status=skipped reason=r
   assert_status 0
-  assert_contains "$(grep '^| SEC-2 |' "$SANDBOX/report.md")" "| skipped |"
-  grep '^| SEC-1 ' "$SANDBOX/report.md" | cmp -s - "$SANDBOX/row-before.txt" || fail "the SEC-1 row changed"
-  sed -n '/^### \[SEC-1\]/,/^### \[SEC-2\]/p' "$SANDBOX/report.md" | cmp -s - "$SANDBOX/section-before.txt" ||
-    fail "the SEC-1 section changed"
+  assert_file_is "$SANDBOX/report.md" "$(cat <<'REPORT'
+# Report
+
+## Triage
+
+| ID | Title | Verdict | Judgment | Risk | Status | Files Touched | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SEC-1  | First  | —  | —  | —  | open  | —  | — |
+| SEC-2 | Second | — | — | — | skipped | — | — |
+
+## Issues
+
+### [SEC-1] First
+- **Severity:** Major
+
+
+
+### [SEC-2] Second
+- **Severity:** Major
+- **Resolution:** skipped
+  - Reason: r
+REPORT
+)"$'\n'
 }
 
-test_line_endings_and_multiline_stdin() {
+test_set_keeps_carriage_returns_and_adds_final_newline() {
+  printf '# Report\n\n## Triage\n\n| ID | Title | Verdict | Judgment | Risk | Status | Files Touched | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| SEC-1 | First | — | — | — | open | — | — |\n| SEC-2 | Second | — | — | — | open | — | — |\n\n## Issues\n\n### [SEC-1] First\n- **Severity:** Major\r\n\n### [SEC-2] Second\n- **Severity:** Major' \
+    > "$SANDBOX/report.md"
+  run triage set "$SANDBOX/report.md" SEC-2 status=skipped reason=r
+  assert_status 0
+  expected=$(printf '# Report\n\n## Triage\n\n| ID | Title | Verdict | Judgment | Risk | Status | Files Touched | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| SEC-1 | First | — | — | — | open | — | — |\n| SEC-2 | Second | — | — | — | skipped | — | — |\n\n## Issues\n\n### [SEC-1] First\n- **Severity:** Major\r\n\n### [SEC-2] Second\n- **Severity:** Major\n- **Resolution:** skipped\n  - Reason: r\nx')
+  assert_file_is "$SANDBOX/report.md" "${expected%x}"
+}
+
+test_set_flattens_multiline_stdin() {
   write_report_two_issues
-  awk '/^### \[SEC-1\]/ { s = 1 } s && /^- \*\*Severity/ { $0 = $0 "\r"; s = 0 } { printf "%s%s", sep, $0; sep = "\n" }' \
-    "$SANDBOX/report.md" > "$SANDBOX/cr.md"
-  mv "$SANDBOX/cr.md" "$SANDBOX/report.md"
-  [ -n "$(tail -c 1 "$SANDBOX/report.md")" ] || fail "the report still ends with a newline"
   run triage set "$SANDBOX/report.md" SEC-2 status=skipped reason=- <<'EOF2'
 a
 
 b
 EOF2
   assert_status 0
-  [ "$(grep -cFx -e $'- **Severity:** Major\r' "$SANDBOX/report.md")" -eq 1 ] || fail "the line that ends in \\r changed"
-  [ -z "$(tail -c 1 "$SANDBOX/report.md")" ] || fail "the report does not end with a newline"
   assert_contains "$(cat "$SANDBOX/report.md")" "  - Reason: a b"
 }
 
@@ -601,10 +767,10 @@ template_values() {
   awk -v k="$2" '/^## Return Format/ { on = 1 } on && index($0, k ": ") == 1 { sub(/^[A-Z]+: /, ""); n = split($0, a, " \\| "); for (i = 1; i <= n; i++) print a[i]; exit }' "$1"
 }
 
-test_return_format_keys_match_read_return() {
+test_return_format_keys_match_return_keys() {
   local accepted keys key
   accepted="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import triage; print("\n".join(triage.RETURN_KEYS))' \
-    "$REPO/skills/resolve-review/scripts" | sort)"
+    "$(dirname "$REPO/$TRIAGE")" | sort)"
   [ -n "$accepted" ] || fail "could not read RETURN_KEYS from triage.py"
   keys="$( { template_keys "$REPO/skills/resolve-review/VALIDATOR.md"; template_keys "$REPO/skills/resolve-review/FIXER.md"; } | sort -u)"
   [ -n "$keys" ] || fail "found no template keys"
@@ -619,12 +785,12 @@ test_return_format_keys_match_read_return() {
 # The version check can run only if Python 3.9, which macOS ships, can parse the file.
 test_triage_parses_under_python_3_9_grammar() {
   run python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 9))' \
-    "$REPO/skills/resolve-review/scripts/triage.py"
+    "$REPO/$TRIAGE"
   assert_status 0
 }
 
 test_importing_triage_runs_no_command() {
-  run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import triage' "$REPO/skills/resolve-review/scripts"
+  run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import triage' "$(dirname "$REPO/$TRIAGE")"
   assert_status 0
   assert_eq "" "$stdout"
   assert_eq "" "$stderr"
@@ -660,7 +826,7 @@ test_template_verdict_judgment_and_risk_values_are_ingested() {
 }
 
 test_skill_names_the_strings_that_triage_prints() {
-  local skill gone
+  local skill
   skill="$(cat "$REPO/skills/resolve-review/SKILL.md")"
   ingest_blocked_with_needs "a.sh"
   run triage load "$SANDBOX/report.md"
@@ -669,10 +835,39 @@ test_skill_names_the_strings_that_triage_prints() {
   assert_contains "$stdout" "Retry after a blocked return."
   assert_contains "$skill" "RETURNS=<path>"
   assert_contains "$skill" "group:"
-  assert_contains "$skill" "Retry after a blocked return."
-  for gone in '`model:`' '`fix:`' 'No queued issues.'; do
-    case $skill in *"$gone"*) fail "SKILL.md still names $gone" ;; esac
-  done
+
+  # SEC-1 is queued for a retry on the session default model, with a confirmed-alt fix.
+  retry_marked_row
+  run triage start "$SANDBOX/report.md" 4
+  assert_status 0
+  assert_contains "$stdout" "  model: session default"
+  assert_contains "$stdout" "  return: "
+  assert_contains "$stdout" "    files: "
+  assert_contains "$stdout" "    note: "
+  assert_contains "$stdout" "    fix: use z"
+  assert_contains "$skill" "\`session default\`"
+  assert_contains "$skill" "\`model:\`"
+  assert_contains "$skill" "\`return:\`"
+  assert_contains "$skill" "\`files:\`"
+  assert_contains "$skill" "\`note:\`"
+  assert_contains "$skill" "\`fix:\`"
+
+  write_validated_report
+  run triage start "$SANDBOX/report.md" 4
+  assert_contains "$stdout" "  model: mid-size"
+  assert_contains "$skill" "\`mid-size\`"
+  run triage start "$SANDBOX/report.md" 4
+  assert_eq "No queued rows." "$stdout"
+  assert_contains "$skill" "\`No queued rows.\`"
+
+  write_issues SEC-1 SEC-2
+  validate_issue SEC-1 a.sh
+  validate_issue SEC-2 a.sh
+  ingest_validations
+  start_rows SEC-1
+  run triage start "$SANDBOX/report.md" 4
+  assert_contains "$stdout" "No queued unit can start"
+  assert_contains "$skill" "No queued unit can start"
 }
 
 test_unknown_command_prints_usage() {
@@ -682,7 +877,7 @@ test_unknown_command_prints_usage() {
   assert_contains "$stderr" "  load "
   assert_contains "$stderr" "  ingest "
   assert_contains "$stderr" "  set "
-  case $stderr in *wave*) fail "usage still names wave: $stderr" ;; esac
+  assert_contains "$stderr" "  start "
 }
 
 test_no_arguments_prints_usage() {
@@ -691,6 +886,7 @@ test_no_arguments_prints_usage() {
   assert_contains "$stderr" "  load "
   assert_contains "$stderr" "  ingest "
   assert_contains "$stderr" "  set "
+  assert_contains "$stderr" "  start "
 }
 
 test_unknown_key_in_a_return_is_rejected() {
@@ -752,6 +948,27 @@ test_block_spanning_two_rows_is_rejected() {
   assert_contains "$stderr" "spans more than one row"
   [ "$(cat "$SANDBOX/report.md")" = "$before" ] || fail "a rejected file changed the report"
   [ -f "$SANDBOX/report.returns/SEC-1+SEC-2.txt" ] || fail "the rejected file was deleted"
+}
+
+test_two_blocks_for_one_merged_row_are_rejected() {
+  write_report
+  sed -i 's/^### \[SEC-1\] Title/### [SEC-1] [SEC-2] Merged title/' "$SANDBOX/report.md"
+  sed -i '/^| SEC-1/d' "$SANDBOX/report.md"
+  run triage load "$SANDBOX/report.md"
+  assert_status 0
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued
+  assert_status 0
+  run triage set "$SANDBOX/report.md" SEC-1 status=in-progress
+  assert_status 0
+  local before
+  before="$(cat "$SANDBOX/report.md")"
+  { fixed_block SEC-1; printf 'ID: SEC-2\nSTATUS: blocked\nFILES: none\nTESTS: not run (blocked)\nNEEDS: src/config.js\nNOTE: stuck\n'; } \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  [ "$status" -eq 3 ] || fail "expected exit 3 for a rejected file, got $status"
+  assert_contains "$stderr" "repeats a row"
+  [ "$(cat "$SANDBOX/report.md")" = "$before" ] || fail "a rejected file changed the report"
+  [ -f "$SANDBOX/report.returns/SEC-1.txt" ] || fail "the rejected file was deleted"
 }
 
 test_stray_block_for_another_row_is_rejected() {
@@ -917,4 +1134,363 @@ EOF2
   cmp -s "$r" "$SANDBOX/copy.md" || fail "load changed the finished report: $(diff "$r" "$SANDBOX/copy.md")"
   cmp -s "$REPO/tests/fixtures/triage-session-expected.md" "$r" ||
     fail "the report differs from the expected report: $(diff -u "$REPO/tests/fixtures/triage-session-expected.md" "$r")"
+}
+
+test_unreadable_report_gives_clean_error() {
+  [ "$(id -u)" -ne 0 ] || return 0
+  write_report
+  chmod 000 "$SANDBOX/report.md"
+  run triage load "$SANDBOX/report.md"
+  chmod 600 "$SANDBOX/report.md"
+  assert_status 1
+  assert_contains "$stderr" "ERROR:"
+  assert_contains "$stderr" "Check that the file is readable."
+  case $stderr in *Traceback*) fail "traceback in stderr: $stderr" ;; esac
+}
+
+test_set_without_heading_names_a_fix() {
+  write_report
+  sed -i.bak '/^### \[SEC-1\]/d' "$SANDBOX/report.md"
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued
+  assert_status 1
+  assert_contains "$stderr" 'Add a `### [SEC-1]` heading'
+}
+
+test_ingest_handles_long_capital_run_quickly() {
+  local limit
+  limit=$(command -v timeout || command -v gtimeout) || {
+    echo "skipped: needs timeout or gtimeout" >&2
+    return 0
+  }
+  write_validated_report
+  start_rows SEC-1
+  local ret="$SANDBOX/report.returns"
+  mkdir -p "$ret"
+  { printf 'ID: SEC-1 '
+    head -c 100000 /dev/zero | tr '\0' 'A'
+    printf '\nSTATUS: fixed\nFILES: a.sh\nTESTS: t1 — passed\nNOTE: x\n'; } > "$ret/SEC-1.txt"
+  run "$limit" 5 python3 "$REPO/$TRIAGE" ingest "$SANDBOX/report.md" SEC-1
+  assert_status 0
+}
+
+test_control_characters_are_removed_from_returns_and_stdin() {
+  write_report
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: choice\nRISK: low\nFOOTPRINT: a.sh\nREASON: bad\033[31m reason\nOPTIONS:\n  A. opt\033[2J one\n  B. two\nRECOMMEND: A\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  local out="$stdout"
+  run triage set "$SANDBOX/report.md" SEC-1 status=queued note=- <<<$'note\033[1m text'
+  assert_status 0
+  out="$out$stdout"
+  local esc=$'\033'
+  case $out in *"$esc"*) fail "stdout holds an ESC byte" ;; esac
+  case $(cat "$SANDBOX/report.md") in *"$esc"*) fail "report holds an ESC byte" ;; esac
+  assert_contains "$(cat "$SANDBOX/report.md")" "bad[31m reason"
+}
+
+# Writes a report with one issue per ID, and loads it.
+write_issues() {
+  {
+    printf '# Report\n\n## Summary\n\nText.\n\n## Issues\n'
+    for id in "$@"; do
+      printf '\n### [%s] Title\n- **Severity:** Minor\n\n**Issue Statement:** x\n' "$id"
+    done
+  } > "$SANDBOX/report.md"
+  run triage load "$SANDBOX/report.md"
+  assert_status 0
+}
+
+# Writes the validation return of ID $1 with footprint $2, group $3, verdict $4, and fix $5.
+validate_issue() {
+  printf 'ID: %s\nVERDICT: %s\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: %s\nGROUP: %s\nREASON: r\nFIX: %s\n' \
+    "$1" "${4:-confirmed}" "$2" "${3:-none}" "${5:-unused}" > "$SANDBOX/report.returns/$1.txt"
+}
+
+ingest_validations() {
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+}
+
+# Writes a report with one queued issue per ID, each with its own file named after the ID.
+write_queued_issues() {
+  write_issues "$@"
+  local id
+  for id in "$@"; do
+    validate_issue "$id" "$id.sh"
+  done
+  ingest_validations
+}
+
+# Gives the row of ID $1 the files cell $2.
+set_files_cell() {
+  awk -F' [|] ' -v OFS=' | ' -v id="$1" -v cell="$2" \
+    'index($0, "| " id " |") == 1 { $7 = cell } { print }' "$SANDBOX/report.md" \
+    > "$SANDBOX/edited.md"
+  mv "$SANDBOX/edited.md" "$SANDBOX/report.md"
+}
+
+row_status() {
+  grep "^| $1 |" "$SANDBOX/report.md" | awk -F' [|] ' '{ print $6 }'
+}
+
+start_free() {
+  run triage start "$SANDBOX/report.md" "$1"
+  assert_status 0
+}
+
+assert_starts() {
+  local id
+  for id in "$@"; do
+    assert_contains "$stdout" "UNIT $id"
+    assert_eq in-progress "$(row_status "${id%%+*}")"
+  done
+}
+
+assert_not_started() {
+  case $stdout in *"UNIT $1"*) fail "UNIT $1 started: $stdout" ;; esac
+  assert_eq queued "$(row_status "$1")"
+}
+
+test_start_joins_rows_grouped_by_validation_and_by_old_note() {
+  write_issues SEC-1 SEC-2 SEC-3 SEC-4
+  validate_issue SEC-1 a.sh SEC-2
+  validate_issue SEC-2 b.sh
+  validate_issue SEC-3 c.sh
+  validate_issue SEC-4 d.sh
+  ingest_validations
+  run triage set "$SANDBOX/report.md" SEC-3 note='Group: SEC-4.'
+  assert_status 0
+  start_free 4
+  assert_starts SEC-1+SEC-2 SEC-3+SEC-4
+  assert_contains "$stdout" "Queued: 0"
+}
+
+test_start_joins_a_transitive_link_through_a_shared_partner() {
+  write_issues SEC-1 SEC-2 SEC-3
+  validate_issue SEC-1 a.sh SEC-2
+  validate_issue SEC-2 b.sh
+  validate_issue SEC-3 c.sh SEC-2
+  ingest_validations
+  start_free 4
+  assert_starts SEC-1+SEC-2+SEC-3
+}
+
+test_start_leaves_out_a_partner_that_is_not_queued() {
+  write_issues SEC-1 SEC-2
+  validate_issue SEC-1 a.sh SEC-2
+  validate_issue SEC-2 b.sh
+  ingest_validations
+  run triage set "$SANDBOX/report.md" SEC-2 status=skipped reason=no
+  assert_status 0
+  start_free 4
+  assert_starts SEC-1
+  assert_eq "UNIT SEC-1" "$(printf '%s\n' "$stdout" | sed -n 1p)"
+  assert_eq skipped "$(row_status SEC-2)"
+}
+
+test_start_ignores_a_group_in_fixer_text_after_the_retry_marker() {
+  write_validated_report
+  start_rows SEC-1 SEC-2
+  printf 'ID: SEC-1\nSTATUS: blocked\nFILES: none\nTESTS: not run\nNOTE: Group: SEC-2.\n' \
+    > "$SANDBOX/report.returns/SEC-1.txt"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  run triage set "$SANDBOX/report.md" SEC-2 status=queued
+  assert_status 0
+  start_free 4
+  assert_starts SEC-1 SEC-2
+}
+
+test_start_skips_a_unit_that_overlaps_an_in_progress_row() {
+  write_issues SEC-1 SEC-2 SEC-3
+  validate_issue SEC-1 a.sh
+  validate_issue SEC-2 a.sh
+  validate_issue SEC-3 b.sh
+  ingest_validations
+  start_rows SEC-1
+  start_free 4
+  assert_starts SEC-3
+  assert_not_started SEC-2
+  assert_contains "$stdout" "Queued: 1"
+}
+
+test_start_skips_a_unit_that_overlaps_a_unit_chosen_in_the_same_call() {
+  write_issues SEC-1 SEC-2 SEC-3
+  validate_issue SEC-1 a.sh
+  validate_issue SEC-2 a.sh
+  validate_issue SEC-3 b.sh
+  ingest_validations
+  start_free 4
+  assert_starts SEC-1 SEC-3
+  assert_not_started SEC-2
+  assert_contains "$stdout" "Queued: 1"
+}
+
+test_start_stops_at_the_free_count() {
+  write_queued_issues SEC-1 SEC-2 SEC-3
+  start_free 2
+  assert_starts SEC-1 SEC-2
+  assert_not_started SEC-3
+  assert_contains "$stdout" "Queued: 1"
+}
+
+test_start_runs_a_unit_without_a_file_alone_and_holds_the_rest() {
+  write_queued_issues SEC-1 SEC-2
+  set_files_cell SEC-1 '—'
+  start_free 4
+  assert_starts SEC-1
+  assert_not_started SEC-2
+}
+
+test_start_holds_a_unit_without_a_file_while_anything_runs() {
+  write_queued_issues SEC-1 SEC-2
+  set_files_cell SEC-2 '—'
+  start_free 4
+  assert_starts SEC-1
+  assert_not_started SEC-2
+  start_free 4
+  assert_contains "$stdout" "No queued unit can start"
+  assert_eq queued "$(row_status SEC-2)"
+}
+
+test_start_holds_a_unit_without_a_file_chosen_after_another_unit() {
+  write_queued_issues SEC-1 SEC-2 SEC-3
+  set_files_cell SEC-2 '—'
+  start_free 4
+  assert_starts SEC-1 SEC-3
+  assert_not_started SEC-2
+}
+
+test_start_starts_nothing_while_a_unit_without_a_file_runs() {
+  write_queued_issues SEC-1 SEC-2
+  set_files_cell SEC-1 '—'
+  start_rows SEC-1
+  start_free 4
+  assert_contains "$stdout" "No queued unit can start"
+  assert_contains "$stdout" "Queued: 1"
+  assert_eq queued "$(row_status SEC-2)"
+}
+
+test_start_prints_the_fields_of_each_unit() {
+  write_issues SEC-1 SEC-2
+  validate_issue SEC-1 'a.sh, b.sh' SEC-2 confirmed-alt 'use a\|b'
+  validate_issue SEC-2 c.sh
+  ingest_validations
+  run triage set "$SANDBOX/report.md" SEC-1 note='Pick A.'
+  assert_status 0
+  start_free 4
+  assert_eq "UNIT SEC-1+SEC-2
+  return: $SANDBOX/report.returns/SEC-1+SEC-2.txt
+  model: mid-size
+  SEC-1
+    files: \`a.sh\`, \`b.sh\`
+    note: Pick A.
+    fix: use a|b
+  SEC-2
+    files: \`c.sh\`
+    note: —
+Queued: 0" "$stdout"
+}
+
+test_start_prints_a_retry_with_the_first_fixers_text() {
+  retry_marked_row
+  run triage set "$SANDBOX/report.md" SEC-2 status=queued
+  assert_status 0
+  start_free 4
+  assert_contains "$stdout" "UNIT SEC-1
+  return: $SANDBOX/report.returns/SEC-1.txt
+  model: session default
+  SEC-1
+    files: \`a.sh\`
+    note: —
+    first fixer: first stuck"
+  assert_contains "$stdout" "UNIT SEC-2
+  return: $SANDBOX/report.returns/SEC-2.txt
+  model: mid-size"
+}
+
+test_start_keeps_the_retry_marker_after_a_note_override() {
+  retry_marked_row
+  run triage set "$SANDBOX/report.md" SEC-1 note='User chose A.'
+  assert_status 0
+  start_free 4
+  assert_contains "$stdout" "  model: session default"
+  assert_contains "$stdout" "    note: User chose A."
+  assert_contains "$stdout" "    first fixer: first stuck"
+}
+
+test_start_writes_the_same_report_as_set_on_each_row() {
+  write_issues SEC-1 SEC-2 SEC-3
+  validate_issue SEC-1 a.sh SEC-2
+  validate_issue SEC-2 b.sh
+  validate_issue SEC-3 c.sh
+  ingest_validations
+  cp "$SANDBOX/report.md" "$SANDBOX/by-set.md"
+  start_free 4
+  local id
+  for id in SEC-1 SEC-2 SEC-3; do
+    run triage set "$SANDBOX/by-set.md" "$id" status=in-progress
+    assert_status 0
+  done
+  cmp -s "$SANDBOX/report.md" "$SANDBOX/by-set.md" || fail "start and set wrote different reports"
+}
+
+test_the_return_path_that_start_prints_is_accepted_by_ingest() {
+  write_issues SEC-1 SEC-2
+  validate_issue SEC-1 a.sh SEC-2
+  validate_issue SEC-2 b.sh
+  ingest_validations
+  start_free 4
+  local path
+  path="$(printf '%s\n' "$stdout" | sed -n 's/^  return: //p')"
+  { fixed_block SEC-1; fixed_block SEC-2; } > "$path"
+  run triage ingest "$SANDBOX/report.md"
+  assert_status 0
+  assert_contains "$stdout" "SEC-1: fixed"
+  assert_contains "$stdout" "SEC-2: fixed"
+  assert_missing "$path"
+}
+
+test_start_with_no_queued_rows_leaves_the_report_alone() {
+  write_issues SEC-1
+  cp "$SANDBOX/report.md" "$SANDBOX/before.md"
+  start_free 4
+  assert_eq "No queued rows." "$stdout"
+  cmp -s "$SANDBOX/report.md" "$SANDBOX/before.md" || fail "start changed the report"
+}
+
+test_start_with_every_unit_blocked_leaves_the_report_alone() {
+  write_issues SEC-1 SEC-2
+  validate_issue SEC-1 a.sh
+  validate_issue SEC-2 a.sh
+  ingest_validations
+  start_rows SEC-1
+  cp "$SANDBOX/report.md" "$SANDBOX/before.md"
+  start_free 4
+  assert_eq "No queued unit can start until an in-progress fixer returns.
+Queued: 1" "$stdout"
+  cmp -s "$SANDBOX/report.md" "$SANDBOX/before.md" || fail "start changed the report"
+}
+
+test_start_without_a_triage_table_fails() {
+  printf '# Report\n\n## Summary\n\nText.\n' > "$SANDBOX/report.md"
+  run triage start "$SANDBOX/report.md" 4
+  assert_status 1
+  assert_contains "$stderr" "Run load first"
+}
+
+test_start_needs_a_positive_whole_number() {
+  write_queued_issues SEC-1
+  cp "$SANDBOX/report.md" "$SANDBOX/before.md"
+  local value
+  for value in 0 abc -1 1.5 ""; do
+    run triage start "$SANDBOX/report.md" "$value"
+    assert_status 1
+    assert_contains "$stderr" "positive whole number"
+  done
+  run triage start "$SANDBOX/report.md"
+  assert_status 2
+  assert_contains "$stderr" "  start "
+  cmp -s "$SANDBOX/report.md" "$SANDBOX/before.md" || fail "a rejected start changed the report"
 }
