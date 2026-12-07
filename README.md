@@ -69,8 +69,11 @@ The hooks add these guides to the context at the start of every session and ever
 shared block lives once in `shared-blocks/<name>.md`. A skill file holds an empty marker pair in
 place of each block it uses.
 
-`bash scripts/build-plugin.sh` fills in each marker pair and writes a standalone plugin to
-`target/plugin`. `bash scripts/test.sh` runs the tests. On each push to `main`, CI runs the tests,
-builds the plugin, and commits the build output to the `dist` branch. Installs read `dist`.
+`cargo xtask build` fills in each marker pair and writes a standalone plugin to `target/plugin`.
+`cargo xtask test` runs the tests. These commands need stable Rust with rustfmt and clippy.
+
+On each push to `main`, CI runs `cargo xtask ci`, then `cargo xtask publish`. `cargo xtask ci`
+checks the format, runs clippy, and runs the tests. `cargo xtask publish` builds the plugin and
+commits the build output to the `dist` branch. Installs read `dist`.
 
 Only CI writes to `dist`. Contributors MUST NOT edit `dist` or open pull requests against it.

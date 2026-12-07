@@ -5,26 +5,31 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 concurrency:
   group: publish-plugin
   cancel-in-progress: false
 
 jobs:
-  publish:
+  test:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - name: Test
-        run: bash scripts/test.sh
-      - name: Build
-        run: bash scripts/build-plugin.sh "$RUNNER_TEMP/plugin"
+        run: cargo --locked xtask ci
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - name: Set the git identity
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Publish
-        run: bash scripts/publish-plugin.sh "$RUNNER_TEMP/plugin" dist "Build ${{ github.ref_name }}@${{ github.sha }}"
+        run: cargo --locked xtask publish "Build ${{ github.ref_name }}@${{ github.sha }}"
