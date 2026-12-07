@@ -26,19 +26,16 @@ fn parse_args(args: &[OsString]) -> Option<Command> {
     }
 }
 
-fn run(command: Command) -> Result<ExitCode, String> {
+fn run(command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let root = xtask::workspace_root();
     match command {
         Command::Build(out) => {
-            let out = out
-                .map(|out| std::env::current_dir().map(|cwd| cwd.join(out)))
-                .transpose()
-                .map_err(|err| err.to_string())?;
-            xtask::build(&root, out.as_deref()).map_err(|err| err.to_string())?;
+            let out = out.map(std::path::absolute).transpose()?;
+            xtask::build(&root, out.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Check => {
-            let problems = xtask::check(&root).map_err(|err| err.to_string())?;
+            let problems = xtask::check(&root)?;
             for problem in &problems {
                 println!("{problem}");
             }
@@ -49,16 +46,16 @@ fn run(command: Command) -> Result<ExitCode, String> {
             })
         }
         Command::Publish(message) => {
-            let published = xtask::publish(&root, &message, &[]).map_err(|err| err.to_string())?;
+            let published = xtask::publish(&root, &message, &[])?;
             println!("{published}");
             Ok(ExitCode::SUCCESS)
         }
         Command::Test => {
-            xtask::test(&root).map_err(|err| err.to_string())?;
+            xtask::test(&root)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Ci => {
-            xtask::ci(&root).map_err(|err| err.to_string())?;
+            xtask::ci(&root)?;
             Ok(ExitCode::SUCCESS)
         }
     }

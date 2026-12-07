@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use crate::{Error, is_markdown, markers, sorted_names};
+use crate::{Block, Error, Ignored, check_links, is_markdown, markers, read_block, sorted_names};
 
 /// Texts that tie a skill to Claude Code or to files outside its folder, in the order they are
 /// checked, each with the reason it is banned.
@@ -19,38 +20,73 @@ struct Entry {
 }
 
 /// Returns one line for each break of the source rules in `root`, which holds `skills/`,
-/// `hooks/`, and `shared-blocks/`. The lines come in the same order on every run for the same
+/// `hooks/`, and `shared-blocks/`. Files that git ignores are skipped. The lines come in the same order on every run for the same
 /// source.
 pub fn check(root: &Path) -> Result<Vec<String>, Error> {
-    let hooks = walk(root, "hooks")?;
-    let skills = walk(root, "skills")?;
-    let blocks = walk(root, "shared-blocks")?;
+    let mut plugin = Vec::new();
+    for top in crate::PLUGIN_DIRS {
+        plugin.extend(walk(root, top)?);
+    }
+    let mut blocks = walk(root, "shared-blocks")?;
+    let sources: Vec<PathBuf> = plugin
+        .iter()
+        .chain(&blocks)
+        .map(|entry| root.join(&entry.rel))
+        .collect();
+    let ignored = Ignored::query(root, &sources);
+    plugin.retain(|entry| !ignored.contains(&root.join(&entry.rel)));
+    blocks.retain(|entry| !ignored.contains(&root.join(&entry.rel)));
 
-    let mut files = Vec::new();
-    for entry in hooks.iter().chain(&skills).filter(|entry| !entry.is_link) {
-        let content = fs::read(root.join(&entry.rel)).map_err(|err| Error::io(&entry.rel, err))?;
-        files.push((entry.rel.as_path(), content));
+    let mut banned_lines = Vec::new();
+    for entry in blocks.iter().filter(|entry| is_markdown(&entry.rel)) {
+        banned_lines.extend(banned_in_entry(root, entry)?);
     }
 
-    let mut lines = Vec::new();
+    let mut marker_lines = Vec::new();
     let mut users = BTreeMap::new();
-    for (rel, content) in &files {
-        if is_markdown(rel) {
-            lines.extend(marker_problems(rel, content, &mut users));
-        }
-    }
-
-    for entry in blocks.iter().chain(&skills) {
-        if !is_markdown(&entry.rel) {
+    let mut duplicate_lines = Vec::new();
+    let mut firsts: HashMap<(usize, u64), Vec<&Path>> = HashMap::new();
+    for entry in &plugin {
+        let rel = entry.rel.as_path();
+        if entry.is_link {
+            if rel.starts_with("skills") && is_markdown(rel) {
+                banned_lines.extend(banned_in_entry(root, entry)?);
+            }
             continue;
         }
-        let content = match fs::read(root.join(&entry.rel)) {
-            Ok(content) => content,
-            Err(_) if entry.is_link => continue,
-            Err(err) => return Err(Error::io(&entry.rel, err)),
-        };
-        lines.extend(banned_text(&entry.rel, &content));
+        let content = fs::read(root.join(rel)).map_err(|err| Error::io(rel, err))?;
+        if is_markdown(rel) {
+            marker_lines.extend(marker_problems(rel, &content, &mut users));
+            if rel.starts_with("skills") {
+                banned_lines.extend(banned_text(rel, &content));
+            }
+        }
+
+        let mut hasher = DefaultHasher::new();
+        content.hash(&mut hasher);
+        let candidates = firsts.entry((content.len(), hasher.finish())).or_default();
+        let mut same = None;
+        for &candidate in candidates.iter() {
+            let earlier =
+                fs::read(root.join(candidate)).map_err(|err| Error::io(candidate, err))?;
+            if earlier == content {
+                same = Some(candidate);
+                break;
+            }
+        }
+        match same {
+            Some(first) => duplicate_lines.push(format!(
+                "{}: same content as {}. Make one a relative symlink to the other.",
+                rel.display(),
+                first.display()
+            )),
+            None => candidates.push(rel),
+        }
     }
+
+    let mut lines = check_links(root)?;
+    lines.extend(marker_lines);
+    lines.extend(banned_lines);
 
     let block_names: Vec<String> = blocks
         .iter()
@@ -58,10 +94,12 @@ pub fn check(root: &Path) -> Result<Vec<String>, Error> {
         .map(|entry| block_name(&entry.rel))
         .collect();
     for (name, paths) in &users {
-        if !block_names.contains(name) {
-            lines.push(format!(
+        match read_block(root, name)? {
+            Block::Missing => lines.push(format!(
                 "{name}: the block has no file shared-blocks/{name}.md"
-            ));
+            )),
+            Block::Link => lines.push(format!("{name}: shared-blocks/{name}.md is a link")),
+            Block::Bytes(_) => {}
         }
         if let [only] = paths.as_slice() {
             lines.push(format!("{name}: only {} uses the block", only.display()));
@@ -73,19 +111,20 @@ pub fn check(root: &Path) -> Result<Vec<String>, Error> {
         }
     }
 
-    let mut firsts: HashMap<&[u8], &Path> = HashMap::new();
-    for (rel, content) in &files {
-        if let Some(first) = firsts.get(content.as_slice()) {
-            lines.push(format!(
-                "{}: same content as {}. Make one a relative symlink to the other.",
-                rel.display(),
-                first.display()
-            ));
-        } else {
-            firsts.insert(content, rel);
-        }
-    }
+    lines.extend(duplicate_lines);
     Ok(lines)
+}
+
+/// Reads the markdown entry and returns its banned-text line. Links that the build reports are
+/// skipped.
+fn banned_in_entry(root: &Path, entry: &Entry) -> Result<Option<String>, Error> {
+    let path = root.join(&entry.rel);
+    // The build reports links that are dangling, loops, or folders.
+    if entry.is_link && fs::metadata(&path).map_or(true, |meta| meta.is_dir()) {
+        return Ok(None);
+    }
+    let content = fs::read(&path).map_err(|err| Error::io(&entry.rel, err))?;
+    Ok(banned_text(&entry.rel, &content))
 }
 
 /// Returns the marker problems in the file `rel`, in line order, and adds `rel` to `users` once
@@ -96,11 +135,7 @@ fn marker_problems<'a>(
     users: &mut BTreeMap<String, Vec<&'a Path>>,
 ) -> Vec<String> {
     let parsed = markers::parse(content);
-    let mut problems: Vec<(usize, String)> = parsed
-        .problems
-        .iter()
-        .map(|problem| (problem.line(), problem.to_string()))
-        .collect();
+    let mut problems = parsed.problem_lines();
     for pair in &parsed.pairs {
         if pair.closing.is_some() && pair.holds_text {
             problems.push((

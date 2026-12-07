@@ -9,8 +9,6 @@ use std::fmt;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Parsed {
-    /// True when the content has any opening or closing line.
-    pub has_markers: bool,
     /// In the order of their opening lines.
     pub pairs: Vec<Pair>,
     /// In line order.
@@ -74,6 +72,21 @@ pub fn lines(content: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
 }
 
+impl Parsed {
+    /// True when the content has any opening or closing line.
+    pub fn has_markers(&self) -> bool {
+        !self.pairs.is_empty() || !self.problems.is_empty()
+    }
+
+    /// Returns each problem as its line and message.
+    pub fn problem_lines(&self) -> Vec<(usize, String)> {
+        self.problems
+            .iter()
+            .map(|problem| (problem.line(), problem.to_string()))
+            .collect()
+    }
+}
+
 /// Parses `content`, which need not be UTF-8.
 pub fn parse(content: &[u8]) -> Parsed {
     let mut parsed = Parsed::default();
@@ -81,7 +94,6 @@ pub fn parse(content: &[u8]) -> Parsed {
     for (index, line) in lines(content).enumerate() {
         let number = index + 1;
         if let Some(name) = opening_name(line) {
-            parsed.has_markers = true;
             if let Some(abandoned) = open.take() {
                 parsed.problems.push(MarkerError::SecondOpening {
                     line: number,
@@ -96,7 +108,6 @@ pub fn parse(content: &[u8]) -> Parsed {
                 holds_text: false,
             });
         } else if line == CLOSING {
-            parsed.has_markers = true;
             match open.take() {
                 Some(mut pair) => {
                     pair.closing = Some(number);
@@ -151,7 +162,6 @@ mod tests {
         assert_eq!(
             parsed,
             Parsed {
-                has_markers: true,
                 pairs: vec![pair("kb", 2, Some(3), false)],
                 problems: vec![],
             }

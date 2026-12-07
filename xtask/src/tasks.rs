@@ -1,27 +1,18 @@
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::path::Path;
 use std::process::Command;
 
-use crate::{Error, check};
+use crate::Error;
 
-/// Runs the source checks, the Rust tests, and the Bash tests in `root`, and prints each check
-/// problem to stdout. Every part runs, even after an earlier part fails. The error names each
-/// failed part.
+/// Runs the Rust tests and the Bash tests in `root`. Every part runs, even after an earlier part
+/// fails. The error names each failed part.
 pub fn test(root: &Path) -> Result<(), Error> {
     let steps = vec![
-        step("check", || match check(root) {
-            Ok(problems) => {
-                for problem in &problems {
-                    println!("{problem}");
-                }
-                problems.is_empty()
-            }
-            Err(err) => report(Err(err)),
-        }),
         step("cargo test", || {
             passes(cargo_command(root, &["test", "--workspace"]))
         }),
-        step("bash scripts/test.sh", || {
+        step("bash tests", || {
             let mut bash = Command::new("bash");
             bash.arg("scripts/test.sh").current_dir(root);
             passes(bash)
@@ -70,10 +61,10 @@ fn cargo_command(root: &Path, args: &[&str]) -> Command {
 fn passes(mut command: Command) -> bool {
     match command.status() {
         Ok(status) => status.success(),
-        Err(err) => report(Err(Error::new(format!(
+        Err(err) => fail(format!(
             "cannot start {}: {err}",
             command.get_program().display()
-        )))),
+        )),
     }
 }
 
@@ -81,11 +72,14 @@ fn passes(mut command: Command) -> bool {
 fn report(result: Result<(), Error>) -> bool {
     match result {
         Ok(()) => true,
-        Err(err) => {
-            eprintln!("xtask: {err}");
-            false
-        }
+        Err(err) => fail(err),
     }
+}
+
+/// Prints `err` to stderr with the `xtask:` prefix, and returns false.
+fn fail(err: impl Display) -> bool {
+    eprintln!("xtask: {err}");
+    false
 }
 
 /// A named part of a task. `run` returns true when the part passes.

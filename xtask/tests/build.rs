@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use common::{
-    FILLED, link, minimal_source, mode, read, symlinks_under, walk, workspace_root, write,
-    write_mode,
+    FILLED, git_init, link, minimal_source, mode, read, symlinks_under, walk, workspace_root,
+    write, write_mode,
 };
 use tempfile::TempDir;
 
@@ -26,6 +26,55 @@ fn is_regular_file(path: &Path) -> bool {
 
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).unwrap().file_type().is_dir()
+}
+
+fn build_err(root: &Path, out: Option<&Path>) -> String {
+    match xtask::build(root, out) {
+        Ok(built) => panic!(
+            "the build wrote {} but was expected to fail",
+            built.display()
+        ),
+        Err(err) => err.to_string(),
+    }
+}
+
+fn assert_contains(message: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(message.contains(part), "{message:?} lacks {part:?}");
+    }
+}
+
+fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err()
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).unwrap().file_type().is_symlink()
+}
+
+fn staging_folders(root: &Path) -> Vec<String> {
+    names(&root.join("target"))
+        .into_iter()
+        .filter(|name| name.starts_with("plugin.tmp-"))
+        .collect()
+}
+
+const FILLED_PAIR: &str = "<!-- shared: kb -->\n\n## KB\n\nRun it.\n\n<!-- end shared -->\n";
+const EMPTY_PAIR: &str = "<!-- shared: kb -->\n<!-- end shared -->\n";
+const MISSING_BLOCK: &str = "Intro\n<!-- shared: nope -->\n<!-- end shared -->\n";
+
+/// Builds a fresh minimal source whose `skills/a/SKILL.md` holds `skill` and whose
+/// `shared-blocks/kb.md` holds `block`. Returns the built `skills/a/SKILL.md`.
+fn build_skill(skill: &str, block: &str) -> String {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    write(&root.join("skills/a/SKILL.md"), skill);
+    write(&root.join("shared-blocks/kb.md"), block);
+    let out = tmp.path().join("out");
+
+    xtask::build(&root, Some(&out)).unwrap();
+
+    read(&out.join("skills/a/SKILL.md"))
 }
 
 #[test]
@@ -212,28 +261,24 @@ fn binary_rejects_an_unknown_command() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("usage:"));
 }
 
-fn build_err(root: &Path, out: Option<&Path>) -> String {
-    match xtask::build(root, out) {
-        Ok(built) => panic!(
-            "the build wrote {} but was expected to fail",
-            built.display()
-        ),
-        Err(err) => err.to_string(),
-    }
-}
+#[test]
+fn binary_reports_failure_on_stderr() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    write(&out.join("keep.txt"), "keep\n");
 
-fn assert_contains(message: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(message.contains(part), "{message:?} lacks {part:?}");
-    }
-}
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("build")
+        .arg(&out)
+        .output()
+        .unwrap();
 
-fn is_missing(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err()
-}
-
-fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).unwrap().file_type().is_symlink()
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("xtask: "), "stderr is {stderr:?}");
+    assert_contains(&stderr, &[&out.display().to_string()]);
+    assert!(output.stdout.is_empty());
+    assert_eq!(read(&out.join("keep.txt")), "keep\n");
 }
 
 #[test]
@@ -287,7 +332,7 @@ fn link_outside_the_source_fails() {
 
     assert_contains(
         &message,
-        &["skills/a/scripts/kb.sh", "outside skills/ and hooks/"],
+        &["skills/a/scripts/kb.sh", "outside hooks/ and skills/"],
     );
 }
 
@@ -305,8 +350,35 @@ fn link_to_a_folder_beside_skills_fails() {
 
         let message = build_err(&root, Some(&out));
 
-        assert_contains(&message, &["skills/a/cfg", "outside skills/ and hooks/"]);
+        assert_contains(&message, &["skills/a/cfg", "outside hooks/ and skills/"]);
     }
+}
+
+#[test]
+fn named_pipe_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    let pipe = root.join("skills/a/pipe");
+    let status = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(status.success());
+    let out = tmp.path().join("out");
+
+    // Before the fix the build blocks on the pipe, so run it in a thread that the test can abandon.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let build_root = root.clone();
+    let build_out = out.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(xtask::build(&build_root, Some(&build_out)));
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the build hung on a named pipe");
+
+    let message = result.unwrap_err().to_string();
+    assert_contains(
+        &message,
+        &["skills/a/pipe", "not a regular file or a folder"],
+    );
 }
 
 #[test]
@@ -324,6 +396,112 @@ fn plugin_json_link_fails() {
     let message = build_err(&root, Some(&out));
 
     assert_contains(&message, &[".claude-plugin/plugin.json"]);
+}
+
+#[test]
+fn linked_block_file_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    write(&tmp.path().join("outside.md"), "secret\n");
+    fs::remove_file(root.join("shared-blocks/kb.md")).unwrap();
+    link("../../outside.md", &root.join("shared-blocks/kb.md"));
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &["shared-blocks/kb.md", "is a link"]);
+    assert!(is_missing(&out));
+}
+
+#[test]
+fn linked_block_folder_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    fs::rename(root.join("shared-blocks"), root.join("real-blocks")).unwrap();
+    link("real-blocks", &root.join("shared-blocks"));
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &["shared-blocks/kb.md", "is a link"]);
+    assert!(is_missing(&out));
+}
+
+#[test]
+fn plugin_folder_link_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    fs::rename(root.join(".claude-plugin"), root.join("real-plugin")).unwrap();
+    link("real-plugin", &root.join(".claude-plugin"));
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &[".claude-plugin", "is a link"]);
+    assert!(is_missing(&out));
+}
+
+#[test]
+fn folder_link_cycle_fails() {
+    let cases: [(&[(&str, &str)], &str); 2] = [
+        (&[(".", "skills/a/self")], "skills/a/self"),
+        (
+            &[("../a", "skills/b/back"), ("../b", "skills/a/lib")],
+            "skills/a/lib/back",
+        ),
+    ];
+    for (links, named) in cases {
+        let tmp = TempDir::new().unwrap();
+        let root = minimal_source(tmp.path());
+        for (target, path) in links {
+            link(target, &root.join(path));
+        }
+        let out = tmp.path().join("out");
+
+        let message = build_err(&root, Some(&out));
+
+        assert_contains(
+            &message,
+            &[named, "the link points to a folder that holds it"],
+        );
+        assert!(is_missing(&out));
+    }
+}
+
+#[test]
+fn link_to_the_skills_folder_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    link("..", &root.join("skills/a/all"));
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &["skills/a/all", "outside hooks/ and skills/"]);
+    assert!(is_missing(&out));
+}
+
+#[test]
+fn missing_source_parts_fail() {
+    for part in [".claude-plugin/plugin.json", "hooks", "skills"] {
+        let tmp = TempDir::new().unwrap();
+        let root = minimal_source(tmp.path());
+        let path = root.join(part);
+        if path.is_dir() {
+            fs::remove_dir_all(&path).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let out = tmp.path().join("out");
+
+        let message = build_err(&root, Some(&out));
+
+        assert!(
+            message.starts_with(&format!("{part}:")),
+            "{message:?} does not name {part}"
+        );
+        assert!(is_missing(&out));
+    }
 }
 
 #[test]
@@ -398,6 +576,18 @@ fn default_out_dir_is_replaced() {
 }
 
 #[test]
+fn default_build_replaces_a_regular_file_at_the_out_path() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    let plugin = root.join("target/plugin");
+    write(&plugin, "stale\n");
+
+    xtask::build(&root, None).unwrap();
+
+    assert!(plugin.is_dir());
+}
+
+#[test]
 fn failed_default_build_leaves_no_output() {
     let tmp = TempDir::new().unwrap();
     let root = minimal_source(tmp.path());
@@ -413,85 +603,49 @@ fn failed_default_build_leaves_no_output() {
 }
 
 #[test]
-fn binary_reports_failure_on_stderr() {
-    let tmp = TempDir::new().unwrap();
-    let out = tmp.path().join("out");
-    write(&out.join("keep.txt"), "keep\n");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("build")
-        .arg(&out)
-        .output()
-        .unwrap();
-
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.starts_with("xtask: "), "stderr is {stderr:?}");
-    assert_contains(&stderr, &[&out.display().to_string()]);
-    assert!(output.stdout.is_empty());
-    assert_eq!(read(&out.join("keep.txt")), "keep\n");
-}
-
-#[test]
-fn folder_link_cycle_fails() {
-    let cases: [(&[(&str, &str)], &str); 2] = [
-        (&[(".", "skills/a/self")], "skills/a/self"),
-        (
-            &[("../a", "skills/b/back"), ("../b", "skills/a/lib")],
-            "skills/a/lib/back",
-        ),
-    ];
-    for (links, named) in cases {
-        let tmp = TempDir::new().unwrap();
-        let root = minimal_source(tmp.path());
-        for (target, path) in links {
-            link(target, &root.join(path));
-        }
-        let out = tmp.path().join("out");
-
-        let message = build_err(&root, Some(&out));
-
-        assert_contains(
-            &message,
-            &[named, "the link points to a folder that holds it"],
-        );
-        assert!(is_missing(&out));
-    }
-}
-
-#[test]
-fn link_to_the_skills_folder_fails() {
+fn default_build_leaves_no_staging_folder() {
     let tmp = TempDir::new().unwrap();
     let root = minimal_source(tmp.path());
-    link("..", &root.join("skills/a/all"));
-    let out = tmp.path().join("out");
 
-    let message = build_err(&root, Some(&out));
+    xtask::build(&root, None).unwrap();
 
-    assert_contains(&message, &["skills/a/all", "outside skills/ and hooks/"]);
-    assert!(is_missing(&out));
+    assert!(staging_folders(&root).is_empty());
 }
 
 #[test]
-fn missing_source_parts_fail() {
-    for part in [".claude-plugin/plugin.json", "hooks", "skills"] {
+fn failed_default_build_leaves_no_staging_folder() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    link(
+        "../../../hooks/missing.sh",
+        &root.join("skills/a/scripts/kb.sh"),
+    );
+    fs::create_dir_all(root.join("target")).unwrap();
+
+    build_err(&root, None);
+
+    assert!(is_missing(&root.join("target/plugin")));
+    assert!(staging_folders(&root).is_empty());
+}
+
+#[test]
+fn two_concurrent_default_builds_both_leave_a_complete_output() {
+    for _ in 0..20 {
         let tmp = TempDir::new().unwrap();
         let root = minimal_source(tmp.path());
-        let path = root.join(part);
-        if path.is_dir() {
-            fs::remove_dir_all(&path).unwrap();
-        } else {
-            fs::remove_file(&path).unwrap();
-        }
-        let out = tmp.path().join("out");
+        write(&root.join("skills/b/SKILL.md"), "B\n");
 
-        let message = build_err(&root, Some(&out));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| xtask::build(&root, None));
+            let second = scope.spawn(|| xtask::build(&root, None));
+            first.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+        });
 
-        assert!(
-            message.starts_with(&format!("{part}:")),
-            "{message:?} does not name {part}"
-        );
-        assert!(is_missing(&out));
+        let plugin = root.join("target/plugin");
+        assert!(plugin.join(".claude-plugin/plugin.json").is_file());
+        assert!(plugin.join("skills/b/SKILL.md").is_file());
+        assert!(staging_folders(&root).is_empty());
     }
 }
 
@@ -521,22 +675,18 @@ fn out_dir_dangling_link_fails() {
     assert!(is_symlink(&out));
 }
 
-const FILLED_PAIR: &str = "<!-- shared: kb -->\n\n## KB\n\nRun it.\n\n<!-- end shared -->\n";
-const EMPTY_PAIR: &str = "<!-- shared: kb -->\n<!-- end shared -->\n";
-const MISSING_BLOCK: &str = "Intro\n<!-- shared: nope -->\n<!-- end shared -->\n";
-
-/// Builds a fresh minimal source whose `skills/a/SKILL.md` holds `skill` and whose
-/// `shared-blocks/kb.md` holds `block`. Returns the built `skills/a/SKILL.md`.
-fn build_skill(skill: &str, block: &str) -> String {
+#[test]
+fn out_dir_inside_a_source_folder_fails() {
     let tmp = TempDir::new().unwrap();
     let root = minimal_source(tmp.path());
-    write(&root.join("skills/a/SKILL.md"), skill);
-    write(&root.join("shared-blocks/kb.md"), block);
-    let out = tmp.path().join("out");
+    for top in ["skills/a/out", "hooks/out"] {
+        let out = root.join(top);
 
-    xtask::build(&root, Some(&out)).unwrap();
+        let message = build_err(&root, Some(&out));
 
-    read(&out.join("skills/a/SKILL.md"))
+        assert_contains(&message, &["inside skills/ or hooks/"]);
+        assert!(is_missing(&out));
+    }
 }
 
 #[test]
@@ -731,35 +881,6 @@ fn markers_in_bytecode_folders_are_ignored() {
 }
 
 #[test]
-fn committed_plugin_builds() {
-    let tmp = TempDir::new().unwrap();
-    let root = workspace_root();
-    let out = tmp.path().join("out");
-
-    xtask::build(&root, Some(&out)).unwrap();
-
-    let links = symlinks_under(&out);
-    assert!(links.is_empty(), "found {links:?}");
-    let skills = root.join("skills");
-    for name in names(&skills) {
-        if skills.join(&name).is_dir() {
-            let skill = out.join("skills").join(&name).join("SKILL.md");
-            assert!(skill.is_file(), "{} is missing", skill.display());
-        }
-    }
-    for path in [
-        "skills/deep-review/SKILL.md",
-        "skills/merge-review/CONVERTER.md",
-    ] {
-        let count = read(&out.join(path))
-            .lines()
-            .filter(|line| *line == "### [SEC-1] <one-line title>")
-            .count();
-        assert_eq!(count, 1, "{path}");
-    }
-}
-
-#[test]
 fn fills_every_pair_in_a_file() {
     let built = build_skill(
         "A\n<!-- shared: kb -->\n<!-- end shared -->\nMID\n\
@@ -796,4 +917,53 @@ fn failed_fill_empties_a_linked_out_dir() {
 
     assert!(is_symlink(&out));
     assert!(names(&real).is_empty());
+}
+
+#[test]
+fn skips_git_ignored_paths() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    git_init(&root);
+    write(&root.join(".gitignore"), "*.secret\nnotes/\n");
+    write(&root.join("skills/a/key.secret"), "s\n");
+    write(&root.join("skills/a/notes/n.txt"), "n\n");
+    write(&root.join("skills/a/kept.txt"), "k\n");
+    write(&root.join("skills/b/real/inner.secret"), "s\n");
+    link("real", &root.join("skills/b/via"));
+    let out = tmp.path().join("out");
+
+    xtask::build(&root, Some(&out)).unwrap();
+
+    assert_eq!(names(&out.join("skills/a")), ["SKILL.md", "kept.txt"]);
+    assert_eq!(names(&out.join("skills/b/real")), Vec::<String>::new());
+    assert_eq!(names(&out.join("skills/b/via")), Vec::<String>::new());
+}
+
+#[test]
+fn committed_plugin_builds() {
+    let tmp = TempDir::new().unwrap();
+    let root = workspace_root();
+    let out = tmp.path().join("out");
+
+    xtask::build(&root, Some(&out)).unwrap();
+
+    let links = symlinks_under(&out);
+    assert!(links.is_empty(), "found {links:?}");
+    let skills = root.join("skills");
+    for name in names(&skills) {
+        if skills.join(&name).is_dir() {
+            let skill = out.join("skills").join(&name).join("SKILL.md");
+            assert!(skill.is_file(), "{} is missing", skill.display());
+        }
+    }
+    for path in [
+        "skills/deep-review/SKILL.md",
+        "skills/merge-review/CONVERTER.md",
+    ] {
+        let count = read(&out.join(path))
+            .lines()
+            .filter(|line| *line == "### [SEC-1] <one-line title>")
+            .count();
+        assert_eq!(count, 1, "{path}");
+    }
 }

@@ -59,6 +59,7 @@ pub fn publish(
                 &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")],
             )?)
         }
+        // ls-remote exits 2 when the branch is missing, and 128 when it cannot reach origin.
         Some(2) => None,
         _ => {
             return Err(Error::new(format!("cannot read {DIST_BRANCH} from origin")));
@@ -120,31 +121,33 @@ impl Drop for Scratch {
 }
 
 /// Starts git with the variables that locate a repository removed, so an inherited `GIT_DIR`
-/// cannot redirect it, and then `env` added.
-struct Git {
+/// cannot redirect it, and then `env` added. The removed variables are those of
+/// `git rev-parse --local-env-vars` and `GIT_NAMESPACE`, which that list omits.
+pub struct Git {
     removed: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
 }
 
 impl Git {
-    fn new(env: &[(OsString, OsString)]) -> Result<Git, Error> {
+    pub fn new(env: &[(OsString, OsString)]) -> Result<Git, Error> {
         let git = Git {
             removed: Vec::new(),
             env: Vec::new(),
         };
         let listed = git.run(Path::new("."), &["rev-parse", "--local-env-vars"])?;
-        let removed = listed
+        let mut removed: Vec<OsString> = listed
             .split(|&byte| byte == b'\n')
             .filter(|name| !name.is_empty())
             .map(|name| OsString::from_vec(name.to_vec()))
             .collect();
+        removed.push("GIT_NAMESPACE".into());
         Ok(Git {
             removed,
             env: env.to_vec(),
         })
     }
 
-    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+    pub fn command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         for name in &self.removed {
             command.env_remove(name);

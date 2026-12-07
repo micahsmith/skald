@@ -3,17 +3,18 @@ mod common;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Stdio;
 
 use common::{FILLED, write, write_minimal_source, write_mode};
 use tempfile::TempDir;
-use xtask::{DIST_BRANCH, Published, publish};
+use xtask::{DIST_BRANCH, Git, Published, publish};
 
 /// `<tmp>/origin.git` is a bare repository. `<tmp>/clone` holds the minimal source, committed, and
 /// its `origin` is `<tmp>/origin.git`.
 struct Fixture {
     tmp: TempDir,
     env: Vec<(OsString, OsString)>,
+    git: Git,
 }
 
 impl Fixture {
@@ -28,31 +29,32 @@ impl Fixture {
             ("GIT_CONFIG_GLOBAL".into(), config.into()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ];
-        let fixture = Fixture { tmp, env };
+        let git = Git::new(&env).unwrap();
+        let fixture = Fixture { tmp, env, git };
         let origin = fixture.origin_dir();
         let clone = fixture.clone_dir();
         fixture.git(
             fixture.tmp.path(),
-            &["init", "--quiet", "--bare", path(&origin)],
+            &["init", "--quiet", "--bare", as_str(&origin)],
         );
         write_minimal_source(&clone);
         fixture.git(&clone, &["init", "--quiet"]);
-        fixture.git(&clone, &["remote", "add", "origin", path(&origin)]);
+        fixture.git(&clone, &["remote", "add", "origin", as_str(&origin)]);
         fixture.git(&clone, &["add", "--all"]);
         fixture.git(&clone, &["commit", "--quiet", "-m", "source"]);
         fixture
     }
 
-    fn path(&self, rel: &str) -> PathBuf {
+    fn tmp_path(&self, rel: &str) -> PathBuf {
         self.tmp.path().join(rel)
     }
 
     fn origin_dir(&self) -> PathBuf {
-        self.path("origin.git")
+        self.tmp_path("origin.git")
     }
 
     fn clone_dir(&self) -> PathBuf {
-        self.path("clone")
+        self.tmp_path("clone")
     }
 
     fn publish(&self, root: &Path, message: &str) -> Result<Published, xtask::Error> {
@@ -61,14 +63,10 @@ impl Fixture {
 
     /// Runs git in `dir` with the isolated config, and returns its stdout.
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let mut command = Command::new("git");
-        for name in local_env_vars() {
-            command.env_remove(name);
-        }
-        let output = command
-            .envs(self.env.iter().cloned())
-            .args(args)
-            .current_dir(dir)
+        let output = self
+            .git
+            .command(dir, args)
+            .stderr(Stdio::piped())
             .output()
             .unwrap();
         assert!(
@@ -80,7 +78,7 @@ impl Fixture {
     }
 
     fn origin(&self, args: &[&str]) -> String {
-        let git_dir = format!("--git-dir={}", path(&self.origin_dir()));
+        let git_dir = format!("--git-dir={}", as_str(&self.origin_dir()));
         let mut all = vec![git_dir.as_str()];
         all.extend_from_slice(args);
         self.git(self.tmp.path(), &all)
@@ -112,14 +110,19 @@ impl Fixture {
     /// Publishes from `<tmp>/earlier`, a second clone, as an earlier CI run would. `<tmp>/clone`
     /// then holds no `dist` ref, so its own publish has to fetch the branch. Returns the new tip.
     fn earlier(&self) -> String {
-        let earlier = self.path("earlier");
+        let earlier = self.tmp_path("earlier");
         self.git(
             self.tmp.path(),
-            &["clone", "--quiet", path(&self.clone_dir()), path(&earlier)],
+            &[
+                "clone",
+                "--quiet",
+                as_str(&self.clone_dir()),
+                as_str(&earlier),
+            ],
         );
         self.git(
             &earlier,
-            &["remote", "set-url", "origin", path(&self.origin_dir())],
+            &["remote", "set-url", "origin", as_str(&self.origin_dir())],
         );
         assert!(matches!(
             self.publish(&earlier, "m1"),
@@ -129,21 +132,8 @@ impl Fixture {
     }
 }
 
-fn path(path: &Path) -> &str {
+fn as_str(path: &Path) -> &str {
     path.to_str().unwrap()
-}
-
-fn local_env_vars() -> Vec<String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--local-env-vars"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect()
 }
 
 #[test]
@@ -263,10 +253,10 @@ fn failed_build_pushes_nothing() {
 #[test]
 fn unreachable_origin_fails() {
     let fixture = Fixture::new();
-    let missing = fixture.path("missing.git");
+    let missing = fixture.tmp_path("missing.git");
     fixture.git(
         &fixture.clone_dir(),
-        &["remote", "set-url", "origin", path(&missing)],
+        &["remote", "set-url", "origin", as_str(&missing)],
     );
 
     let err = fixture.publish(&fixture.clone_dir(), "m1").unwrap_err();
@@ -306,5 +296,38 @@ fn published_displays_the_outcome() {
     assert_eq!(
         Published::Commit("abc".into()).to_string(),
         format!("published abc to {DIST_BRANCH}")
+    );
+}
+
+#[test]
+fn git_removes_the_namespace_variable() {
+    let git = Git::new(&[]).unwrap();
+
+    let command = git.command(Path::new("."), &["status"]);
+
+    assert!(
+        command
+            .get_envs()
+            .any(|(name, value)| name == "GIT_NAMESPACE" && value.is_none())
+    );
+}
+
+#[test]
+fn ignored_file_does_not_reach_dist() {
+    let fixture = Fixture::new();
+    let clone = fixture.clone_dir();
+    write(&clone.join(".gitignore"), "*.secret\n");
+    write(&clone.join("skills/a/key.secret"), "s\n");
+
+    let published = fixture.publish(&clone, "m1");
+
+    assert!(matches!(published, Ok(Published::Commit(_))));
+    assert_eq!(
+        fixture.dist_files(),
+        [
+            ".claude-plugin/plugin.json",
+            "hooks/hooks.json",
+            "skills/a/SKILL.md"
+        ]
     );
 }

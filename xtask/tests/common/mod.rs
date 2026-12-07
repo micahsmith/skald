@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -11,13 +12,13 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-pub fn write(path: &Path, bytes: &str) {
+pub fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
+    fs::write(path, text).unwrap();
 }
 
-pub fn write_mode(path: &Path, bytes: &str, mode: u32) {
-    write(path, bytes);
+pub fn write_mode(path: &Path, text: &str, mode: u32) {
+    write(path, text);
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
@@ -80,4 +81,25 @@ pub fn symlinks_under(dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .filter(|path| fs::symlink_metadata(path).unwrap().is_symlink())
         .collect()
+}
+
+/// Runs git in `dir`, with the variables that locate a repository removed.
+pub fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?} failed");
+}
+
+/// Makes `root` a git repository that needs no global git config.
+pub fn git_init(root: &Path) {
+    git(root, &["init", "--quiet"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
 }

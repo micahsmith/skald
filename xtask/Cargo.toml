@@ -1,6 +1,7 @@
 [package]
 name = "xtask"
 edition = "2024"
+rust-version = "1.88"
 publish = false
 
 [dev-dependencies]
