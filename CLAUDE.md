@@ -2,9 +2,12 @@
 
 This repository is a library of skills for AI agents.
 
-- `bash scripts/test.sh` runs the tests.
-- `bash scripts/build-plugin.sh` builds the plugin into `target/plugin`. For local use, load that
-  build with `claude --plugin-dir target/plugin`.
+- `cargo xtask test` runs the tests.
+- `cargo xtask check` checks the source against the authoring rules below.
+- `cargo xtask build` builds the plugin into `target/plugin`. For local use, load that build with
+  `claude --plugin-dir target/plugin`.
+
+These commands need stable Rust with rustfmt and clippy.
 
 ## Style
 
