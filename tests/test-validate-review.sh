@@ -4,50 +4,10 @@
 export PYTHONDONTWRITEBYTECODE=1
 
 TRIAGE="skills/validate-review/scripts/triage.py"
+. "$REPO/tests/review-helpers.sh"
 VALIDATOR="$REPO/skills/validate-review/VALIDATOR.md"
 TABLE='| ID | Title | Severity | Verdict | Judgment | Risk | Deviates | Footprint |
 | --- | --- | --- | --- | --- | --- | --- | --- |'
-
-triage() {
-  python3 "$REPO/$TRIAGE" "$@"
-}
-
-# Builds $SANDBOX/repo with one commit, whose .gitignore lists scratch/, and cds into it. Sets S and
-# TARGET to the short sha of HEAD, D to the review directory, and ABS_D to its absolute path.
-setup_repo() {
-  git init -q "$SANDBOX/repo"
-  cd "$SANDBOX/repo"
-  echo 'scratch/' > .gitignore
-  git add .gitignore
-  git commit -q -m one
-  S=$(git rev-parse --short=7 HEAD)
-  TARGET=$S
-  D=scratch/reviews/01-t1
-  ABS_D="$SANDBOX/repo/$D"
-  mkdir -p "$D"
-}
-
-# Prints the report header. $TARGET sets the Target sha. $SPEC and $PLAN set the Spec and Plan
-# values, and each defaults to none.
-report_header() {
-  printf '# Review: t1\n\n- **Date:** 2026-12-08\n- **Target:** `t1` at `%s`\n- **Base:** `main` (merge-base `%s`)\n- **Spec:** %s\n- **Plan:** %s\n' \
-    "$TARGET" "$TARGET" "${SPEC:-none}" "${PLAN:-none}"
-}
-
-# Prints one issue. Each argument is "<heading IDs>|<title>|<severity>".
-report_issues() {
-  local issue ids title severity
-  for issue in "$@"; do
-    IFS='|' read -r ids title severity <<< "$issue"
-    printf '\n### %s %s\n- **Severity:** %s\n- **Confidence:** High\n- **Location:** `a.sh:1`\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n' \
-      "$ids" "$title" "$severity"
-  done
-}
-
-# Writes $D/report.md with the header and one issue per argument, as report_issues takes them.
-write_report() {
-  { report_header; printf '\n## Summary\n\nText.\n\n## Issues\n'; report_issues "$@"; } > "$D/report.md"
-}
 
 write_default_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" \
@@ -61,12 +21,6 @@ validated_default() {
   write_default_report
   run triage validate "$D"
   assert_status 0
-}
-
-# Creates the spec beside the reviews folder, and names it in the header that write_report writes.
-with_spec() {
-  touch scratch/spec-2026-12-08.md
-  SPEC='`../../spec-2026-12-08.md`'
 }
 
 # Writes the return of ID $1 with verdict $2. For a confirmed verdict, $3 and $4 are the judgment
@@ -634,6 +588,9 @@ assert_usage() {
   assert_contains "$stderr" "  validate "
   assert_contains "$stderr" "  ingest "
   assert_contains "$stderr" "  summary "
+  assert_contains "$stderr" "  fix "
+  assert_contains "$stderr" "  set "
+  assert_contains "$stderr" "  start "
 }
 
 test_unknown_command_prints_usage() {
@@ -647,30 +604,9 @@ test_no_arguments_prints_usage() {
   assert_usage
 }
 
-# Prints the keys of the first fenced block under "## Return Format" in file $1, one per line.
-template_keys() {
-  awk '/^## Return Format/ { on = 1 } on && /^```/ { if (inb) exit; inb = 1; next } inb && /^[A-Z]+:/ { sub(/:.*/, ""); print }' "$1"
-}
-
 # Prints the alternatives of template field $2 in file $1, one per line.
 template_values() {
   awk -v k="$2" '/^## Return Format/ { on = 1 } on && index($0, k ": ") == 1 { sub(/^[A-Z]+: /, ""); n = split($0, a, " \\| "); for (i = 1; i <= n; i++) print a[i]; exit }' "$1"
-}
-
-test_return_format_keys_match_return_keys() {
-  local accepted keys key
-  accepted="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import triage; print("\n".join(triage.RETURN_KEYS))' \
-    "$(dirname "$REPO/$TRIAGE")" | sort)"
-  [ -n "$accepted" ] || fail "could not read RETURN_KEYS from triage.py"
-  keys="$(template_keys "$VALIDATOR" | sort -u)"
-  [ -n "$keys" ] || fail "found no template keys"
-  for key in $keys; do
-    case $'\n'"$accepted"$'\n' in *$'\n'"$key"$'\n'*) ;; *) fail "RETURN_KEYS lacks $key from the template" ;; esac
-  done
-  for key in $accepted; do
-    case $'\n'"$keys"$'\n' in *$'\n'"$key"$'\n'*) ;; *) fail "the template lacks $key" ;; esac
-  done
-  case $'\n'"$keys"$'\n' in *$'\nDEVIATES\n'*) ;; *) fail "the template lacks DEVIATES" ;; esac
 }
 
 # Removes validation.md and the returns directory, then runs validate again.

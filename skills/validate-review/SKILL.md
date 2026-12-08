@@ -1,7 +1,7 @@
 ---
 name: validate-review
 description: Validates every issue in a `deep-review` review directory, and records each verdict in the directory's `validation.md`.
-argument-hint: "<review-dir>"
+argument-hint: "[review-dir]"
 disable-model-invocation: true
 ---
 
@@ -15,7 +15,7 @@ and hand out the work.
 - You MUST NOT edit code or `report.md`. Record each verdict with `scripts/triage.py`, the only
   writer of `validation.md`. Run the script; do not read it.
 - The skill runs `python3 scripts/triage.py`, which needs Python 3.11 or later.
-- Ask the user nothing, apart from the missing argument in step 1.
+- Ask the user nothing, apart from confirming a review directory found by search in step 1.
 - Run at most 4 validators at once.
 
 ## Vocabulary
@@ -40,7 +40,10 @@ Validators assign these fields to each issue. [VALIDATOR.md](VALIDATOR.md) holds
 ### 1. Start
 
 The argument is the review directory: the folder named `<NN>-<label>` that holds `report.md`. If
-the argument is missing, stop and ask the user for it.
+the argument is missing, find the directory by search.
+
+<!-- shared: find-review-dir -->
+<!-- end shared -->
 
 Run the script first:
 
