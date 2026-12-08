@@ -1,28 +1,88 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: prepare-review.sh [--no-fetch] [TARGET] [BASE]
+# Usage: prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE]
+#                          [--plan FILE] [--base DIR] [TARGET] [BASE]
 #   TARGET     Branch/ref under review. Defaults to the current branch (HEAD).
 #   BASE       Branch/ref to compare against. Defaults to the first existing
 #              of: main, master (local, then origin/*). The skill passes the
 #              base branch from project guidance when the user names none.
 #   --no-fetch Skip update of remote-tracking refs. The script by default will
 #              fetch first to ensure freshness.
+#   --label    Label of the review directory: only a-z, 0-9, and -. Defaults to
+#              the target branch in kebab-case, else sha-<short sha>.
+#   --work-dir Folder that holds the spec, the plan, and their reviews.
+#   --spec, --plan
+#              Spec and plan of the change. Each defaults to the newest
+#              spec-YYYY-MM-DD.md or plan-YYYY-MM-DD.md in the work directory.
+#              Without --work-dir, the folder of --spec, then of --plan, is the
+#              work directory.
+#   --base     Base directory when there is no work directory.
 #
-# Output is a key=value summary of the results.
+# The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
+# when the base is named reviews. The base is the work directory, else --base.
+#
+# Output is a key=value summary of the results, then the report header.
+
+# A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
+unset CDPATH
+
+die() {
+  echo "ERROR: $1. $2." >&2
+  exit 1
+}
 
 FETCH=1
+LABEL=""
+LABEL_GIVEN=0
+WORK_ARG=""
+SPEC_ARG=""
+PLAN_ARG=""
+BASE_DIR_ARG=""
 positional=()
-for a in "$@"; do
-  case "$a" in
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --no-fetch) FETCH=0 ;;
     --fetch) FETCH=1 ;;
-    *) positional+=("$a") ;;
+    --label|--work-dir|--spec|--plan|--base)
+      [ "$#" -ge 2 ] || die "$1 needs a value" "Pass it as $1 <value>"
+      case "$1" in
+        --label) LABEL="$2"; LABEL_GIVEN=1 ;;
+        --work-dir) WORK_ARG="$2" ;;
+        --spec) SPEC_ARG="$2" ;;
+        --plan) PLAN_ARG="$2" ;;
+        --base) BASE_DIR_ARG="$2" ;;
+      esac
+      shift ;;
+    --*) die "unknown option '$1'" "Pass only the options that the usage in prepare-review.sh lists" ;;
+    *) positional+=("$1") ;;
   esac
+  shift
 done
 
+TARGET_GIVEN=0
+[ -n "${positional[0]:-}" ] && TARGET_GIVEN=1
 TARGET="${positional[0]:-HEAD}"
 BASE_ARG="${positional[1]:-}"
+
+# The letters are spelled out because a range such as a-z can match capitals in some locales.
+if [ "$LABEL_GIVEN" -eq 1 ]; then
+  case "$LABEL" in
+    ''|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
+      die "label '$LABEL' is invalid" "Use only a-z, 0-9, and - in a label" ;;
+  esac
+fi
+
+[ -n "$WORK_ARG$SPEC_ARG$PLAN_ARG$BASE_DIR_ARG" ] ||
+  die "no base directory given" "Pass --work-dir, --spec, --plan, or --base"
+[ -z "$WORK_ARG" ] || [ -d "$WORK_ARG" ] ||
+  die "work directory '$WORK_ARG' not found" "Pass an existing directory to --work-dir"
+[ -z "$SPEC_ARG" ] || [ -f "$SPEC_ARG" ] ||
+  die "spec file '$SPEC_ARG' not found" "Pass an existing file to --spec"
+[ -z "$PLAN_ARG" ] || [ -f "$PLAN_ARG" ] ||
+  die "plan file '$PLAN_ARG' not found" "Pass an existing file to --plan"
+[ -z "$BASE_DIR_ARG" ] || [ -d "$BASE_DIR_ARG" ] ||
+  die "base directory '$BASE_DIR_ARG' not found" "Pass an existing directory to --base"
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   echo "ERROR: not inside a git repository. Run the script from the repository under review." >&2; exit 1; }
@@ -57,6 +117,112 @@ MERGE_BASE="$(git merge-base "$BASE" "$TARGET")" || {
 TARGET_SHA="$(git rev-parse "$TARGET")"
 HEAD_SHA="$(git rev-parse HEAD)"
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+TARGET_SHORT="$(git rev-parse --short=7 "$TARGET_SHA")"
+
+TARGET_BRANCH=""
+if [ "$TARGET_GIVEN" -eq 1 ]; then
+  TARGET_NAME="$TARGET"
+  if git show-ref --verify --quiet "refs/heads/$TARGET" ||
+     git show-ref --verify --quiet "refs/remotes/$TARGET"; then
+    TARGET_BRANCH="$TARGET"
+  fi
+else
+  TARGET_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
+  TARGET_NAME="${TARGET_BRANCH:-$TARGET_SHORT}"
+fi
+
+if [ "$LABEL_GIVEN" -eq 0 ]; then
+  LABEL="$(printf '%s' "$TARGET_BRANCH" | LC_ALL=C tr 'A-Z' 'a-z' |
+    LC_ALL=C sed -e 's/[^a-z0-9][^a-z0-9]*/-/g' -e 's/^-//' -e 's/-$//')"
+  [ -n "$LABEL" ] || LABEL="sha-$TARGET_SHORT"
+fi
+
+physical_dir() {
+  (cd -- "$1" && pwd -P)
+}
+
+physical_file() {
+  printf '%s/%s\n' "$(physical_dir "$(dirname -- "$1")")" "$(basename -- "$1")"
+}
+
+# Prints the newest <prefix>-YYYY-MM-DD.md in the work directory, or none. Names that add text
+# after the date are appendices, so the pattern leaves them out.
+newest_dated() {
+  local found=none f
+  for f in "$WORK_DIR/$1"-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md; do
+    if [ -f "$f" ]; then found="$f"; fi
+  done
+  echo "$found"
+}
+
+SPEC_PATH=none
+PLAN_PATH=none
+[ -z "$SPEC_ARG" ] || SPEC_PATH="$(physical_file "$SPEC_ARG")"
+[ -z "$PLAN_ARG" ] || PLAN_PATH="$(physical_file "$PLAN_ARG")"
+
+WORK_DIR=""
+if [ -n "$WORK_ARG" ]; then
+  WORK_DIR="$(physical_dir "$WORK_ARG")"
+elif [ -n "$SPEC_ARG" ]; then
+  WORK_DIR="${SPEC_PATH%/*}"
+elif [ -n "$PLAN_ARG" ]; then
+  WORK_DIR="${PLAN_PATH%/*}"
+fi
+if [ -n "$WORK_DIR" ]; then
+  [ -n "$SPEC_ARG" ] || SPEC_PATH="$(newest_dated spec)"
+  [ -n "$PLAN_ARG" ] || PLAN_PATH="$(newest_dated plan)"
+fi
+
+BASE_DIR="${WORK_DIR:-$(physical_dir "$BASE_DIR_ARG")}"
+if [ "${BASE_DIR##*/}" = reviews ]; then FOLDER="$BASE_DIR"; else FOLDER="$BASE_DIR/reviews"; fi
+{ mkdir -p "$FOLDER" && [ -w "$FOLDER" ]; } ||
+  die "cannot write to '$FOLDER'" "Pass a base directory that you can write to"
+
+# Runs started at once get distinct numbers because only one run can create a given <NN>.claim.
+# The claim is a file made under set -C, which bash opens with O_EXCL. A mkdir claim would not
+# do, because the uutils mkdir of Ubuntu 26.04 lets several racing processes create one directory.
+n=0
+for entry in "$FOLDER"/*; do
+  name="${entry##*/}"
+  num="${name%%[!0-9]*}"
+  [ -n "$num" ] || continue
+  case "${name#"$num"}" in
+    -*|.claim) [ "$((10#$num))" -lt "$n" ] || n="$((10#$num))" ;;
+  esac
+done
+n=$((n + 1))
+while :; do
+  NN="$(printf '%02d' "$n")"
+  if (set -C; : > "$FOLDER/$NN.claim") 2>/dev/null; then
+    taken=0
+    for entry in "$FOLDER/$NN"-*; do
+      if [ -e "$entry" ]; then taken=1; fi
+    done
+    if [ "$taken" -eq 0 ]; then
+      mkdir "$FOLDER/$NN-$LABEL"
+      rm -f "$FOLDER/$NN.claim"
+      break
+    fi
+    rm -f "$FOLDER/$NN.claim"
+  fi
+  n=$((n + 1))
+done
+REVIEW_DIR="$(physical_dir "$FOLDER/$NN-$LABEL")"
+
+# Prints the path of file $1 relative to directory $2. Both are physical absolute paths.
+relative_to() {
+  local from="$2" up=""
+  while :; do
+    case "$1" in "$from"/*) break ;; esac
+    from="${from%/*}"
+    up="../$up"
+  done
+  printf '%s%s\n' "$up" "${1#"$from"/}"
+}
+
+header_path() {
+  if [ "$1" = none ]; then echo none; else echo "\`$(relative_to "$1" "$REVIEW_DIR")\`"; fi
+}
 
 # Local branches whose tips TARGET contains and BASE lacks, nearest first. When TARGET is
 # stacked on another branch, that branch is listed first, and a review against BASE also
@@ -94,8 +260,20 @@ echo "CURRENT_BRANCH=$CURRENT_BRANCH"
 [ -n "$STACK_PARENTS" ] && echo "STACK_PARENTS=$STACK_PARENTS"
 [ -n "$CLEANUP" ] && echo "CLEANUP=$CLEANUP"
 echo "DIFF_CMD=git -C \"$WORKDIR\" diff $MERGE_BASE $TARGET_SHA"
+echo "LABEL=$LABEL"
+echo "REVIEW_DIR=$REVIEW_DIR"
+echo "SPEC_PATH=$SPEC_PATH"
+echo "PLAN_PATH=$PLAN_PATH"
 echo "=== diffstat ==="
 git diff --stat "$MERGE_BASE" "$TARGET"
 echo "=== changed files (name-status) ==="
 git diff --name-status "$MERGE_BASE" "$TARGET"
+echo "=== report header ==="
+echo "# Review: $LABEL"
+echo
+echo "- **Date:** $(date +%F)"
+echo "- **Target:** \`$TARGET_NAME\` at \`$TARGET_SHORT\`"
+echo "- **Base:** \`$BASE\` (merge-base \`$(git rev-parse --short=7 "$MERGE_BASE")\`)"
+echo "- **Spec:** $(header_path "$SPEC_PATH")"
+echo "- **Plan:** $(header_path "$PLAN_PATH")"
 echo "=== end prep ==="
