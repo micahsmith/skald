@@ -49,3 +49,63 @@ with_spec() {
   touch scratch/spec-2026-12-08.md
   SPEC='`../../spec-2026-12-08.md`'
 }
+
+# Writes $D/report.md with the 8 issues that the fix and status tests share.
+write_fix_report() {
+  write_report "[SEC-1]|README turns off certificate checks|Blocking" "[SEC-2]|Token in logs|Major" \
+    "[LOG-1]|Logger drops levels|Major" "[LOG-2]|Log grows without bound|Major" \
+    "[LOG-3]|Rotation loses lines|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
+    "[DES-2]|Config read in two places|Suggestion" "[STY-1]|Long function|Style"
+}
+
+# Writes the validator return of ID $1 with verdict $2. Each further argument is one more line.
+verdict() {
+  local id=$1 verdict=$2
+  shift 2
+  { printf 'ID: %s\nVERDICT: %s\nREASON: r\n' "$id" "$verdict"; printf '%s\n' "$@"; } \
+    > "$D/returns/$id.txt"
+}
+
+# Writes a confirmed return of ID $1 with judgment $2, risk $3, DEVIATES value $4, and footprint $5.
+# Each further argument is one more line.
+confirmed() {
+  local id=$1 judgment=$2 risk=$3 deviates=$4 footprint=$5
+  shift 5
+  verdict "$id" confirmed "JUDGMENT: $judgment" "RISK: $risk" "FOOTPRINT: $footprint" \
+    "DEVIATES: $deviates" "$@"
+}
+
+# Writes the fix report into a fresh repository, and validates its 8 issues. Skips the returns
+# of the IDs given as arguments. With NO_SPEC set, the header names no spec.
+validated_fix_report() {
+  setup_repo
+  validate_fix_report "$@"
+}
+
+# As validated_fix_report, in the repository that already exists.
+validate_fix_report() {
+  [ -n "${NO_SPEC:-}" ] || with_spec
+  write_fix_report
+  run triage validate "$D"
+  assert_status 0
+  printf 'ID: SEC-1\nVERDICT: rejected\nREASON: guarded at a.sh:3\n' > "$D/returns/SEC-1.txt"
+  verdict SEC-2 unclear
+  confirmed LOG-1 mechanical low no a.sh
+  confirmed LOG-2 mechanical medium no b.sh
+  confirmed LOG-3 mechanical high no c.sh
+  confirmed DES-1 choice medium no d.sh 'OPTIONS:' '  A. a' '  B. b' 'RECOMMEND: B — r'
+  verdict DES-2 confirmed-alt 'JUDGMENT: design' 'RISK: low' 'FOOTPRINT: e.sh' 'DEVIATES: no' \
+    'FIX: use z'
+  confirmed STY-1 mechanical low 'yes — spec §2 Goals' f.sh
+  local id
+  for id in "$@"; do rm "$D/returns/$id.txt"; done
+  run triage ingest "$D"
+  assert_status 0
+}
+
+# Validates the fix report, then runs fix with the arguments given, such as --auto.
+fix_default() {
+  validated_fix_report
+  run triage fix "$D" "$@"
+  assert_status 0
+}

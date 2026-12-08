@@ -591,6 +591,7 @@ assert_usage() {
   assert_contains "$stderr" "  fix "
   assert_contains "$stderr" "  set "
   assert_contains "$stderr" "  start "
+  assert_contains "$stderr" "  render "
 }
 
 test_unknown_command_prints_usage() {
