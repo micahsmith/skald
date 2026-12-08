@@ -1,4 +1,5 @@
-# Tests for status.md, which triage.py renders from report.md, validation.md, and fixes.md.
+# Tests for status.md, which triage.py renders from report.md, validation.md, and fixes.md, and for
+# the issues that merge-review adds to report.md.
 
 # Keeps __pycache__ out of skills/, which the build copies to the dist branch.
 export PYTHONDONTWRITEBYTECODE=1
@@ -311,4 +312,57 @@ test_render_without_validation_writes_nothing() {
   assert_status 0
   assert_contains "$stdout" "No validation.md"
   assert_missing "$D/status.md"
+}
+
+# Inserts issue EXT-1 into $D/report.md after the last Major issue, where merge-review puts it.
+merge_ext_issue() {
+  local issue
+  issue=$(report_issues "[EXT-1]|Added|Major")
+  ISSUE=${issue#?} awk '
+    $0 == "## Major" { major = 1 }
+    major && /^## / && $0 != "## Major" { print ENVIRON["ISSUE"]; print ""; major = 0 }
+    { print }' "$D/report.md" > "$SANDBOX/report.md"
+  mv "$SANDBOX/report.md" "$D/report.md"
+  grep -qxF '### [EXT-1] Added' "$D/report.md" || fail "EXT-1 is missing from report.md"
+}
+
+test_merged_issue_shows_open_after_render() {
+  golden_setup
+  golden_session
+  merge_ext_issue
+  render
+  assert_eq validating "$(stage)"
+  assert_eq "SEC-1 EXT-1 LOG-1 SEC-2" "$(part_ids 'All other issues')"
+  assert_eq 'Major · **open**' "$(line_of EXT-1)"
+}
+
+test_merged_issue_gets_a_row_on_next_validate() {
+  golden_setup
+  golden_session
+  merge_ext_issue
+  awk '
+    table && !/^\|/ { print "| EXT-1 | Added | Major | open | — | — | — | — |"; table = 0; done = 1 }
+    /^\|/ && !done { table = 1 }
+    { print }' "$D/validation.md" > "$SANDBOX/expected.md"
+  run triage validate "$D"
+  assert_status 0
+  cmp -s "$SANDBOX/expected.md" "$D/validation.md" ||
+    fail "validation.md differs: $(diff -u "$SANDBOX/expected.md" "$D/validation.md")"
+}
+
+test_skill_names_render_and_validate_review() {
+  local skill
+  skill=$(cat "$REPO/skills/merge-review/SKILL.md")
+  assert_contains "$skill" 'scripts/triage.py render'
+  assert_contains "$skill" 'validate-review'
+  assert_contains "$skill" '<!-- shared: find-review-dir -->'
+  case $skill in *'review-*.md'*) fail "merge-review/SKILL.md names review-*.md" ;; esac
+}
+
+test_search_block_is_in_three_skills() {
+  local name
+  for name in validate-review fix-review merge-review; do
+    assert_eq "$(printf '%s\n%s' '<!-- shared: find-review-dir -->' '<!-- end shared -->')" \
+      "$(grep -A 1 -xF '<!-- shared: find-review-dir -->' "$REPO/skills/$name/SKILL.md")"
+  done
 }

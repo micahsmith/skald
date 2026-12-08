@@ -291,16 +291,16 @@ fn banned_text_in_a_block_file_fails() {
 fn duplicate_file_fails() {
     let tmp = TempDir::new().unwrap();
     let src = copy_source(tmp.path());
-    fs::create_dir(src.join("skills/merge-review/scripts")).unwrap();
+    fs::create_dir(src.join("skills/handoff/scripts")).unwrap();
     fs::copy(
         src.join("skills/deep-review/scripts/prepare-review.sh"),
-        src.join("skills/merge-review/scripts/prepare-review.sh"),
+        src.join("skills/handoff/scripts/prepare-review.sh"),
     )
     .unwrap();
 
     assert_eq!(
         one_line(&src),
-        "skills/merge-review/scripts/prepare-review.sh: same content as \
+        "skills/handoff/scripts/prepare-review.sh: same content as \
          skills/deep-review/scripts/prepare-review.sh. Make one a relative symlink to the other."
     );
 }
@@ -325,7 +325,7 @@ fn linked_file_passes() {
     let src = copy_source(tmp.path());
     link(
         "../../deep-review/scripts/prepare-review.sh",
-        &src.join("skills/merge-review/scripts/prepare-review.sh"),
+        &src.join("skills/handoff/scripts/prepare-review.sh"),
     );
 
     assert_eq!(check(&src), Vec::<String>::new());
@@ -337,7 +337,7 @@ fn linked_folder_is_not_walked() {
     let src = copy_source(tmp.path());
     link(
         "../deep-review/scripts",
-        &src.join("skills/merge-review/scripts"),
+        &src.join("skills/handoff/scripts"),
     );
 
     assert_eq!(check(&src), Vec::<String>::new());
