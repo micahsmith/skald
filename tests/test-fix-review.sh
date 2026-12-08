@@ -465,8 +465,6 @@ test_skill_names_the_strings_fix_prints() {
   done
 }
 
-# Ported from tests/test-triage.sh.
-
 test_set_note_from_stdin_is_literal() {
   fix_default
   run triage set "$D" LOG-1 status=queued note=- <<'EOF2'

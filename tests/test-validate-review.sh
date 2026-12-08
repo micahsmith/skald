@@ -371,8 +371,6 @@ test_skill_names_the_strings_validate_prints() {
   done
 }
 
-# Ported from tests/test-triage.sh.
-
 # Writes a report whose first issue holds the snippet on stdin, then a second issue after it, and
 # validates it. Checks that the headings inside the snippet got no row.
 write_snippet_report() {
