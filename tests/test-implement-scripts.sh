@@ -8,6 +8,10 @@ probe_sh() {
   run bash "$REPO/skills/implement/scripts/probe.sh" "$@"
 }
 
+child_sh() {
+  run bash "$REPO/skills/implement/scripts/child.sh" "$@"
+}
+
 # Sets WT, a git repository, and WD, a work directory, and puts the fake claude first on PATH.
 setup_scripts() {
   WT=$SANDBOX/wt
@@ -117,4 +121,37 @@ test_probe_usage_exits_2() {
   probe_sh "$WT"
   assert_status 2
   assert_contains "$stderr" probe.sh
+}
+
+test_child_runs_in_the_worktree_with_exact_flags() {
+  setup_scripts
+  FAKE_RECORD=$SANDBOX/rec FAKE_SLEEP=1 child_sh "$WT" "$WD" t1-implementation-review '/x a b'
+  assert_status 0
+  [ -f "$SANDBOX/rec.done" ] || fail "child.sh returned before the child ended"
+  assert_eq 7 "$(grep -c '' "$SANDBOX/rec")"
+  assert_eq "$(printf '%s\n' "$WT" -p '/x a b' --output-format json --add-dir "$WD")" \
+    "$(cat "$SANDBOX/rec")"
+  grep -q '"type":"result"' "$WD/logs/t1-implementation-review.json" ||
+    fail "the log lacks the result event: $(cat "$WD/logs/t1-implementation-review.json")"
+}
+
+test_child_exits_with_the_child_code() {
+  setup_scripts
+  FAKE_EXIT=3 child_sh "$WT" "$WD" t1-implementation-review '/x a b'
+  assert_status 3
+}
+
+test_child_passes_the_prompt_unchanged() {
+  setup_scripts
+  prompt='/x $HOME `y` "z"  two'
+  FAKE_RECORD=$SANDBOX/rec child_sh "$WT" "$WD" t1-implementation-review "$prompt"
+  assert_status 0
+  assert_eq "$prompt" "$(sed -n 3p "$SANDBOX/rec")"
+}
+
+test_child_usage_exits_2() {
+  setup_scripts
+  child_sh "$WT" "$WD" t1-implementation-review
+  assert_status 2
+  assert_contains "$stderr" child.sh
 }

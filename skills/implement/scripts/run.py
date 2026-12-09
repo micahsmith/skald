@@ -27,22 +27,37 @@ from plan_file import LINK, fail, load
 USAGE = """Usage:
   run.py init <plan> <branch>
   run.py next <run-log>
-  run.py record <run-log> <step> <result>    reads the step's KEY: value lines on stdin"""
+  run.py record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
+  run.py commit <run-log> <step>
+  run.py batch <run-log>"""
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 PLAN_NAME = re.compile(r"^plan-(\d{4}-\d{2}-\d{2})\.md$")
 DETAIL_LINE = re.compile(r"^([A-Z][A-Z_]*):( |$)")
 HEADER_LINE = re.compile(r"^- \*\*([A-Za-z]+):\*\* (.*)$")
+BRANCH_LINE = re.compile(r"^`([^`]+)` in `worktree/`, from `[^`]*` at `([^`]+)`$")
 HEADER_ORDER = ("Plan", "Spec", "Branch", "Tests", "Skills", "Status")
 STEP_HEAD = "| Step | Attempt | Result | Commit | Detail |"
 HASH_HEAD = "| Entry | Hash |"
 BATCH_HEADING = "## Final Batch"
 SKILLS = ("deep-review", "validate-review", "fix-review")
+WHOLE_SUITE = ("baseline", "suite", "final-suite")
+MAJOR = ("Blocking", "Major")
+BELOW_MAJOR = ("Suggestion", "Style")
 # The results that record takes for each KIND, and the keys that each result's details MUST hold.
-# A probe's ok needs one SKILL line per name in SKILLS, which missing_lines checks.
+# A probe's ok needs one SKILL line per name in SKILLS, which missing_lines checks. record writes
+# done as ok or failed, after the step's verify.
 RESULTS = {
     "probe": {"ok": (), "failed": ("REASON",)},
     "find-tests": {"ok": ("SUITE", "SUBSET"), "failed": ("REASON",)},
     "run-tests": {"ok": (), "red": ()},
+    "unit": {"ok": ("TESTS",), "red": ("TESTS",), "blocked": ("REASON",)},
+    "fixtures": {"ok": ("FILES", "TESTS"), "red": ("TESTS",), "blocked": ("REASON",)},
+    "interface": {"done": ()},
+    "tests": {"ok": ("TESTS",), "red": ("TESTS",), "needs-fixture": ("REASON",),
+              "blocked": ("REASON",)},
+    "triage": {"ok": (), "red": (), "deviation": ("DEVIATION",), "blocked": ("REASON",)},
+    "agent-test": {"ok": (), "mismatch": ()},
+    "child": {"done": ()},
 }
 ENCODING = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
 
@@ -102,12 +117,19 @@ class Log:
 
 
 class Step:
-    """A step to perform. keys holds the (KEY, value) pairs of its kind, in output order."""
+    """A step of the run. keys holds the (KEY, value) pairs of its kind, in output order.
 
-    def __init__(self, ident, kind, keys=()):
+    verify, for a step recorded done, returns None when the step failed, else the detail lines that
+    run.py adds to its row. perform, for a step that next does itself, returns None when the step
+    passes, else the Stop. next then appends the row of a passing step, with detail."""
+
+    def __init__(self, ident, kind, keys=(), verify=None, perform=None, detail=""):
         self.ident = ident
         self.kind = kind
         self.keys = list(keys)
+        self.verify = verify
+        self.perform = perform
+        self.detail = detail
         self.attempt = 1
 
 
@@ -138,6 +160,11 @@ class Run:
         self.spec = None
         if self.log.header.get("Spec", "None") != "None":
             self.spec = os.path.join(self.work_dir, link_target(self.log, "Spec"))
+        branch = BRANCH_LINE.match(self.log.header.get("Branch", ""))
+        if not branch:
+            fail("the run log %s has no Branch line in the form that run.py init writes. Restore "
+                 "that line." % log_path)
+        self.branch, self.start = branch.groups()
         self.plan = load(self.plan_path)
         rows = self.log.rows
         self.stop_index = last_index(rows, lambda row: row.result == "stop")
@@ -164,6 +191,36 @@ class Run:
             if row.step == step and row.result == "ok":
                 return row
         return Row(step, 0, "")
+
+    def latest(self, step):
+        """Returns the newest row of the step, or None."""
+        for row in reversed(self.log.rows):
+            if row.step == step:
+                return row
+        return None
+
+    def last_commit(self):
+        """Returns the newest commit in the rows, or the start commit."""
+        for row in reversed(self.log.rows):
+            if row.commit:
+                return row.commit
+        return self.start
+
+    def skill_names(self):
+        return skill_names(self.newest_ok("probe").values("SKILL"))
+
+    def fixture_files(self):
+        """Returns the FILES paths of every ok fixtures row, each once, in order."""
+        files = []
+        for row in self.log.rows:
+            if row.result == "ok" and re.match(r"^t\d+-fixtures(-extend)?$", row.step):
+                for value in row.values("FILES"):
+                    files += [path.strip() for path in value.split(",") if path.strip()]
+        return list(dict.fromkeys(files))
+
+    @property
+    def complete(self):
+        return self.log.header.get("Status") == "complete"
 
     @property
     def suite(self):
@@ -278,6 +335,13 @@ def git(folder, *args):
     return subprocess.run(("git", "-C", folder) + args, capture_output=True, text=True)
 
 
+def git_or_fail(folder, *args):
+    done = git(folder, *args)
+    if done.returncode != 0:
+        fail("git %s failed in %s: %s" % (args[0], folder, " ".join(done.stderr.split())))
+    return done.stdout.strip()
+
+
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
@@ -302,33 +366,251 @@ def skill_names(values):
 
 
 def sequence(run):
-    """Yields the steps of the run in order. A step's keys may depend on the steps before it, so a
-    caller MUST NOT read past a step that has not passed."""
+    """Yields the steps of the run in order, and a Stop where the run cannot go on. A step's keys
+    may depend on the steps before it, so a caller MUST NOT read past a step that has not passed."""
     yield Step("probe", "probe")
     yield Step("test-commands", "find-tests")
     yield Step("baseline", "run-tests", [("TESTS", run.suite)])
-    for tier in run.plan.tiers:
+    end = run.start
+    for position, tier in enumerate(run.plan.tiers, 1):
+        number = str(tier.number)
+        prefix = "t%s-" % number
+        plan_file = tier.source.name
         for entry in tier.entries:
             if entry.kind == "U":
-                yield Step("t%d-%s" % (tier.number, entry.ident), "unit", [
-                    ("TIER", str(tier.number)), ("UNIT", entry.ident),
-                    ("PLAN_FILE", tier.source.name)])
+                yield Step(prefix + entry.ident, "unit", [
+                    ("TIER", number), ("UNIT", entry.ident), ("PLAN_FILE", plan_file)])
+        end = yield from stream(run, tier, "implementation", end)
+        if not tier.fixtures_none:
+            yield Step(prefix + "fixtures", "fixtures", [("TIER", number), ("PLAN_FILE", plan_file)])
+            end = yield from stream(run, tier, "fixtures", end)
+        output = interface_file(run, tier)
+        yield Step(prefix + "interface", "interface", [("TIER", number), ("OUTPUT", output)],
+                   verify=lambda output=output: [] if os.path.exists(output) else None)
+        yield Step(prefix + "tests", "tests", [
+            ("TIER", number), ("PLAN_FILE", plan_file),
+            ("INTERFACES", ", ".join(interface_file(run, t) for t in run.plan.tiers[:position])),
+            ("FIXTURES", ", ".join(run.fixture_files()))])
+        for entry in tier.entries:
+            if entry.kind == "T" and entry.test_kind == "agent":
+                yield Step(prefix + entry.ident, "agent-test", [
+                    ("TEST", entry.ident), ("PLAN_FILE", plan_file),
+                    ("OUTPUT", agent_record(run, entry.ident))])
+        end = yield from stream(run, tier, "tests", end)
+    yield Step("suite", "run-tests", [("TESTS", run.suite)])
+    yield commit_step("suite-commit", "suite: test fixes")
+    yield from checkpoint(run, "final-r1", run.start)
+    if not round_ends(run, "final-r1"):
+        yield Stop("final-r2-review", 1, "final loop: round 2 is not built", run.log.path,
+                   "Review the fixes of final-r1 in %s by hand" % run.worktree, "final-loop")
+    if round_commits(run, "final-r1"):
+        yield Step("final-suite", "run-tests", [("TESTS", run.suite)])
+        yield commit_step("final-suite-commit", "final-suite: test fixes")
 
 
-def current(run):
-    """Returns the first step that has not passed: a Step to perform, or a Stop for next to
-    record."""
+def stream(run, tier, name, end):
+    """Yields the commit of a stream of the tier, then its checkpoint, whose review starts at end.
+    Returns the commit that ends the checkpoint, or end when the stream commit is empty."""
+    label = "t%d-%s" % (tier.number, name)
+    yield commit_step(label + "-commit", "%s: %s" % (label, tier.title))
+    commit = run.latest(label + "-commit")
+    if commit.result == "empty":
+        return end
+    commits = yield from checkpoint(run, label, end)
+    return commits[-1].commit if commits else commit.commit
+
+
+def checkpoint(run, label, base):
+    """Yields the steps of the checkpoint of label, whose review starts at base. Returns the rows of
+    its fixes commit and user commit that made a commit, in order."""
+    review, validate, fix = run.skill_names()
+    prompt = "/%s %s %s --work-dir %s" % (review, run.branch, base, run.work_dir)
+    if run.spec:
+        prompt += " --spec " + run.spec
+    prompt += " --plan %s --label %s --no-fetch" % (run.plan_path, label)
+    yield child_step(run, label + "-review", prompt, lambda: new_review(run, label))
+    folder = review_folder(run, label)
+    yield child_step(run, label + "-validate", "/%s %s" % (validate, folder),
+                     lambda: [] if summary_line(folder, "Verdicts: 0 open,") else None)
+    yield child_step(run, label + "-fix", "/%s --auto %s" % (fix, folder),
+                     lambda: [] if fixes_finished(summary_line(folder, "Statuses: ")) else None)
+    commands = review_tests(folder)
+    if commands:
+        yield Step(label + "-tests", "run-tests", [("TESTS", command) for command in commands])
+    else:
+        yield Step(label + "-tests", "run-tests", perform=lambda step: None, detail="TESTS: none")
+    yield commit_step(label + "-fixes-commit", label + ": review fixes")
+    yield Step(label + "-gate", "gate", perform=lambda step: gate(run, step, label, folder))
+    if any(row.step == label + "-gate" and row.result == "stop" for row in run.log.rows):
+        yield commit_step(label + "-user-commit", label + ": fixes from the user")
+    return round_commits(run, label)
+
+
+def commit_step(ident, message):
+    return Step(ident, "commit", [("MESSAGE", message)])
+
+
+def child_step(run, ident, prompt, verify):
+    return Step(ident, "child", [
+        ("PROMPT", prompt), ("LOG", os.path.join(run.work_dir, "logs", ident + ".json"))],
+        verify=verify)
+
+
+def interface_file(run, tier):
+    return os.path.join(run.work_dir, "interfaces", "t%d.md" % tier.number)
+
+
+def agent_record(run, ident):
+    return os.path.join(run.work_dir, "agent-tests", ident + ".md")
+
+
+def review_folder(run, label):
+    """Returns the absolute path of the review directory that the label's review row records."""
+    return os.path.join(run.work_dir, run.newest_ok(label + "-review").value("REVIEW"))
+
+
+def round_commits(run, label):
+    """Returns the rows of the label's fixes commit and user commit that made a commit."""
+    rows = [run.latest(label + suffix) for suffix in ("-fixes-commit", "-user-commit")]
+    return [row for row in rows if row and row.result == "ok"]
+
+
+def round_ends(run, label):
+    """Tells whether the final loop ends after the round of label, by the first two conditions of
+    the spec's FR-40."""
+    if not round_commits(run, label):
+        return True
+    return not any(severity in MAJOR and status == "fixed"
+                   for severity, status in fixes_rows(review_folder(run, label)))
+
+
+def new_review(run, label):
+    """Returns the REVIEW detail line of the highest-numbered review directory of the label that
+    holds report.md and that no row records, or None when there is none."""
+    recorded = {value for row in run.log.rows for value in row.values("REVIEW")}
+    pattern = re.compile(r"^(\d+)-%s$" % re.escape(label))
+    reviews = os.path.join(run.work_dir, "reviews")
+    found = []
+    for name in os.listdir(reviews) if os.path.isdir(reviews) else []:
+        match = pattern.match(name)
+        relative = "reviews/" + name
+        if match and relative not in recorded and os.path.isfile(
+                os.path.join(reviews, name, "report.md")):
+            found.append((int(match.group(1)), relative))
+    return ["REVIEW: " + max(found)[1]] if found else None
+
+
+def summary(folder):
+    return subprocess.run((sys.executable, os.path.join(SCRIPTS, "triage.py"), "summary", folder),
+                          capture_output=True, encoding="utf-8", errors="surrogateescape")
+
+
+def summary_line(folder, prefix):
+    """Returns the first line of triage.py summary that starts with prefix, or None when there is
+    none or the summary fails."""
+    result = summary(folder)
+    if result.returncode != 0:
+        return None
+    return next((line for line in result.stdout.split("\n") if line.startswith(prefix)), None)
+
+
+def fixes_finished(statuses):
+    """Tells whether a Statuses: line exists and counts no queued or in-progress row."""
+    return statuses is not None and not re.search(r"\b(queued|in-progress)\b", statuses)
+
+
+def needs_you(lines):
+    """Returns the cells of each line under "Needs you:" in the lines of triage.py summary."""
+    if "Needs you:" not in lines:
+        return []
+    found = lines[lines.index("Needs you:") + 1:]
+    return [cells for cells in (line.split(" | ", 3) for line in found) if len(cells) == 4]
+
+
+def fixes_lines(folder):
+    """Returns the lines of the review's fixes.md, or no line when it is missing."""
+    try:
+        with open(os.path.join(folder, "fixes.md"), **ENCODING) as handle:
+            return handle.read().split("\n")
+    except OSError:
+        return []
+
+
+def fixes_rows(folder):
+    """Returns (Severity, Status) for each row of the table of the review's fixes.md."""
+    lines = fixes_lines(folder)
+    found = []
+    for line in table_lines(lines, 0) if lines and lines[0].startswith("| ID |") else []:
+        cells = [cell.strip() for cell in split_row(line.rstrip())]
+        if len(cells) >= 5:
+            found.append((cells[2], cells[4]))
+    return found
+
+
+def review_tests(folder):
+    """Returns the distinct commands of the - Tests: lines of the review's fixes.md, in order. A
+    line's command is its text before the last " — ", without surrounding backticks."""
+    commands = []
+    for line in fixes_lines(folder):
+        if not line.startswith("- Tests: "):
+            continue
+        text, dash, _ = line[len("- Tests: "):].rpartition(" — ")
+        command = text.strip().strip("`").strip().replace("\\|", "|")
+        if dash and command and command != "none" and command not in commands:
+            commands.append(command)
+    return commands
+
+
+def gate(run, step, label, folder):
+    """Returns the Stop of a gate that finds a Blocking or Major row under "Needs you", or a queued
+    or in-progress row, or a failing summary. Returns None when the gate passes."""
+    result = summary(folder)
+    causes = []
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines() or ["exit %d" % result.returncode]
+        causes.append("triage.py summary failed: " + lines[-1])
+    else:
+        lines = result.stdout.split("\n")
+        rows = ["%s (%s, %s)" % tuple(cells[:3]) for cells in needs_you(lines)
+                if cells[1] in MAJOR]
+        if rows:
+            causes.append("%s %s you" % (", ".join(rows), "needs" if len(rows) == 1 else "need"))
+        statuses = next((line for line in lines if line.startswith("Statuses: ")), "")
+        left = re.findall(r"(\d+) (queued|in-progress)\b", statuses)
+        if left:
+            causes.append("fixes.md holds " + " and ".join(
+                "%s %s row%s" % (count, status, "" if count == "1" else "s")
+                for count, status in left))
+    if not causes:
+        return None
+    return Stop(step.ident, step.attempt, "%s gate: %s" % (label, "; ".join(causes)), folder,
+                "In %s, run /%s %s" % (run.worktree, run.skill_names()[2], folder), "gate")
+
+
+def current(run, act=False):
+    """Returns the first step that has not passed: a Step to perform, a Stop for next to record, or
+    None when no step is left. With act, performs each step that next does itself, and appends its
+    row to the log in memory."""
     for step in sequence(run):
+        if isinstance(step, Stop):
+            return step
         if run.passed(step.ident):
             continue
         tries = run.tries(step.ident)
         step.attempt = len(tries) + 1
-        return failure(run, step, tries[-1]) if tries else step
+        if tries:
+            return failure(run, step, tries[-1])
+        if step.perform is None or not act:
+            return step
+        stop = step.perform(step)
+        if stop:
+            return stop
+        run.log.rows.append(Row(step.ident, step.attempt, "ok", "", step.detail))
     return None
 
 
 def failure(run, step, row):
-    """Returns the Stop that follows the failed row of a start step."""
+    """Returns the Stop that follows the failed row of a step."""
     if step.kind == "probe":
         return Stop(step.ident, row.attempt, "probe: " + "; ".join(row.values("REASON")),
                     os.path.join(run.work_dir, "logs", "probe.jsonl"),
@@ -338,10 +620,14 @@ def failure(run, step, row):
                     run.log.path, "Add the command that runs the whole suite, and the form that "
                     "runs a subset of the tests, to the project guidance, such as CLAUDE.md",
                     "test-commands")
-    failed = row.values("FAILED")
-    return Stop(step.ident, row.attempt, "baseline: " + ("; ".join(failed) or "the suite is red"),
-                run.suite, "Fix the failures in %s. The changes join the first commit"
-                % run.worktree, "baseline")
+    if step.ident == "baseline":
+        failed = row.values("FAILED")
+        return Stop(step.ident, row.attempt,
+                    "baseline: " + ("; ".join(failed) or "the suite is red"), run.suite,
+                    "Fix the failures in %s. The changes join the first commit" % run.worktree,
+                    "baseline")
+    return Stop(step.ident, row.attempt, "%s: the step is %s" % (step.ident, row.result),
+                run.log.path, "Read the rows of %s in the run log" % step.ident, "result")
 
 
 def print_stop(row):
@@ -352,10 +638,14 @@ def print_stop(row):
 
 def command_next(log_path):
     run = Run(log_path)
+    if run.complete:
+        print("STEP=done")
+        return 0
     if run.stopped:
         print_stop(run.log.rows[run.stop_index])
         return 0
-    found = current(run)
+    count = len(run.log.rows)
+    found = current(run, act=True)
     if isinstance(found, Stop):
         row = Row(found.step, found.attempt, "stop", "", "\n".join((
             "REASON: " + found.reason, "DETAIL: " + found.detail,
@@ -366,12 +656,62 @@ def command_next(log_path):
         run.log.write()
         print_stop(row)
         return 0
+    if found is None:
+        run.log.batch = final_batch(run)
+        run.log.header["Status"] = "complete"
+        run.log.write()
+        print("STEP=done")
+        return 0
+    if len(run.log.rows) > count:
+        run.log.write()
     keys = [("STEP", found.ident), ("KIND", found.kind), ("ATTEMPT", str(found.attempt)),
             ("WORK_DIR", run.work_dir), ("WORKTREE", run.worktree), ("SPEC", run.spec or "none"),
             ("SUBSET", run.subset)] + found.keys
     for key, value in keys:
         print("%s=%s" % (key, value))
     return 0
+
+
+def final_batch(run):
+    """Returns the text of the Final Batch section, after its heading."""
+    lines = ["", "Branch `%s`, in `%s`." % (run.branch, run.worktree)]
+    log = git_or_fail(run.worktree, "log", "--reverse", "--format=- `%h` %s",
+                      "%s..%s" % (run.start, run.last_commit()))
+    lines += ["", "### Commits", ""] + (log.splitlines() or ["None."])
+    lines += ["", "### Review Rows Below Major", ""]
+    reviews = dict.fromkeys(value for row in run.log.rows if row.result == "ok"
+                            for value in row.values("REVIEW"))
+    below = []
+    for review in reviews:
+        result = summary(os.path.join(run.work_dir, review))
+        rows = [" | ".join(cells) for cells in needs_you(result.stdout.split("\n"))
+                if cells[1] in BELOW_MAJOR] if result.returncode == 0 else []
+        if rows:
+            status = review + "/status.md"
+            below += ["[%s](%s)" % (status, status), ""] + ["- " + row for row in rows] + [""]
+    lines += below[:-1] or ["None."]
+    removed = [value for row in run.log.rows if row.result == "ok" and row.step.endswith("-triage")
+               for value in row.values("REMOVED")]
+    lines += ["", "### Removed Test Cases", ""] + (["- " + value for value in removed] or ["None."])
+    lines += ["", "### Human Tests", ""]
+    agents = []
+    humans = []
+    for tier in run.plan.tiers:
+        for entry in tier.entries:
+            if entry.kind == "T" and entry.test_kind == "agent":
+                if run.passed("t%d-%s" % (tier.number, entry.ident)):
+                    agents.append("[%s](agent-tests/%s.md)" % (entry.ident, entry.ident))
+            if entry.kind == "T" and entry.test_kind == "human":
+                humans += [entry.text.split("\n")[0], ""] + [
+                    "- **%s.** %s" % (name, entry.field(name).value.strip())
+                    for name in ("Setup", "Action", "Expected")] + [""]
+    lines += humans[:-1] or ["None."]
+    lines += ["", "### Agent Tests", "", "%d passed%s" % (
+        len(agents), ": " + ", ".join(agents) if agents else ".")]
+    suite = [row for row in run.log.rows if row.step in WHOLE_SUITE][-1]
+    lines += ["", "### Last Whole-Suite Run", "", "%s: %s" % (suite.step, suite.result)]
+    lines += ["", "Nothing was pushed or merged."]
+    return "\n".join(lines) + "\n"
 
 
 def missing_lines(kind, result, detail):
@@ -383,18 +723,30 @@ def missing_lines(kind, result, detail):
     return missing
 
 
-def check_record(run, step_id, result, detail):
-    """Returns the current Step when record takes the result. Raises Refused otherwise."""
+def check_step(run, step_id):
+    """Returns the current Step when it is step_id. Raises Refused otherwise."""
+    if run.complete:
+        raise Refused("the run is complete")
     if run.stopped:
         raise Refused("the run is stopped at %s. Run resume first"
                       % run.log.rows[run.stop_index].step)
     found = current(run)
+    if found is None:
+        raise Refused("no step is left. Run next")
     if isinstance(found, Stop):
         raise Refused("the run stops at %s. Run next to record the stop" % found.step)
     if found.ident != step_id:
         raise Refused("the current step is %s" % found.ident)
-    if found.kind not in RESULTS:
-        raise Refused("run.py takes no result for a %s step" % found.kind)
+    if found.perform is not None:
+        raise Refused("next does %s itself. Run next" % step_id)
+    return found
+
+
+def check_record(run, step_id, result, detail):
+    """Returns the current Step when record takes the result. Raises Refused otherwise."""
+    found = check_step(run, step_id)
+    if found.kind == "commit":
+        raise Refused("a commit step takes no result. Run run.py commit")
     if result not in RESULTS[found.kind]:
         raise Refused("a %s step takes %s" % (found.kind, " or ".join(RESULTS[found.kind])))
     missing = missing_lines(found.kind, result, detail)
@@ -414,6 +766,10 @@ def command_record(log_path, step_id, result):
         print("record refuses %s for %s, because %s." % (result, step_id, refused))
         return 1
     row = Row(step_id, step.attempt, result, "", detail)
+    if result == "done":
+        added = step.verify()
+        row.result = "failed" if added is None else "ok"
+        row.detail = "\n".join(line for line in [detail] + (added or []) if line)
     run.log.rows.append(row)
     if step_id == "probe" and result == "ok":
         names = skill_names(row.values("SKILL"))
@@ -422,7 +778,54 @@ def command_record(log_path, step_id, result):
         run.log.header["Tests"] = "suite `%s`; subset `%s`" % (
             row.value("SUITE"), row.value("SUBSET"))
     run.log.write()
-    print("RESULT=" + result)
+    print("RESULT=" + row.result)
+    return 0
+
+
+def head_is_newer(run):
+    """Tells whether the worktree's HEAD descends from the last recorded commit and differs from it,
+    as after a commit that the user made."""
+    head = git_or_fail(run.worktree, "rev-parse", "HEAD")
+    last = git_or_fail(run.worktree, "rev-parse", run.last_commit() + "^{commit}")
+    return head != last and git(run.worktree, "merge-base", "--is-ancestor", last,
+                                head).returncode == 0
+
+
+def command_commit(log_path, step_id):
+    run = Run(log_path)
+    try:
+        step = check_step(run, step_id)
+        if step.kind != "commit":
+            raise Refused("it is a %s step. Report its result with run.py record" % step.kind)
+    except Refused as refused:
+        print("commit refuses %s, because %s." % (step_id, refused))
+        return 1
+    git_or_fail(run.worktree, "add", "-A")
+    staged = git(run.worktree, "diff", "--cached", "--quiet")
+    if staged.returncode not in (0, 1):
+        fail("git diff failed in %s: %s" % (run.worktree, " ".join(staged.stderr.split())))
+    commit = ""
+    if staged.returncode == 1:
+        git_or_fail(run.worktree, "commit", "-q", "-m", dict(step.keys)["MESSAGE"])
+        commit = git_or_fail(run.worktree, "rev-parse", "--short", "HEAD")
+    elif head_is_newer(run):
+        commit = git_or_fail(run.worktree, "rev-parse", "--short", "HEAD")
+    row = Row(step_id, step.attempt, "ok" if commit else "empty", commit, "")
+    run.log.rows.append(row)
+    run.log.write()
+    print("RESULT=" + row.result)
+    if commit:
+        print("COMMIT=" + commit)
+    return 0
+
+
+def command_batch(log_path):
+    log = read_log(log_path)
+    if log.header.get("Status") != "complete":
+        print("batch refuses %s, because the run is not complete. Run next until it prints "
+              "STEP=done." % log_path)
+        return 1
+    sys.stdout.write(BATCH_HEADING + "\n" + log.batch)
     return 0
 
 
@@ -513,6 +916,8 @@ COMMANDS = {
     "init": (command_init, 2, "the plan and the branch"),
     "next": (command_next, 1, "the run log"),
     "record": (command_record, 3, "the run log, the step, and the result"),
+    "commit": (command_commit, 2, "the run log and the step"),
+    "batch": (command_batch, 1, "the run log"),
 }
 
 

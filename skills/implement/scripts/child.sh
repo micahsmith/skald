@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Usage: child.sh <worktree> <work-dir> <step> <prompt>
+# Runs one child session of claude in the worktree, in the foreground, and exits with the child's
+# exit code. The child's JSON result goes to <work-dir>/logs/<step>.json, and its stderr to
+# <work-dir>/logs/<step>.err. Exits 2 when it cannot start the child.
+set -uo pipefail
+
+usage="Usage: child.sh <worktree> <work-dir> <step> <prompt>"
+[ "$#" -eq 4 ] || {
+  echo "ERROR: child.sh takes 4 arguments, the worktree, the work directory, the step, and the" \
+    "prompt, but got $#. $usage" >&2
+  exit 2
+}
+command -v claude > /dev/null 2>&1 || {
+  echo "ERROR: child.sh needs claude, which is not on PATH. Install it, then run child.sh again." >&2
+  exit 2
+}
+mkdir -p "$2/logs" || {
+  echo "ERROR: child.sh cannot create $2/logs. Pass the WORK_DIR that run.py next printed." >&2
+  exit 2
+}
+work_dir=$(cd "$2" && pwd)
+cd "$1" || {
+  echo "ERROR: child.sh cannot enter the worktree $1. Pass the WORKTREE that run.py next printed." >&2
+  exit 2
+}
+
+# Without stdin from /dev/null, claude -p waits 3 seconds for input and prints a warning.
+claude -p "$4" --output-format json --add-dir "$work_dir" \
+  > "$work_dir/logs/$3.json" 2> "$work_dir/logs/$3.err" < /dev/null

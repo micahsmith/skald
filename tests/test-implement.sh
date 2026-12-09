@@ -35,6 +35,41 @@ new_run() {
   assert_status 0
 }
 
+# new_run with a plan whose Spec is None and whose own Acceptance Criteria section holds the six
+# criteria of the spec. The spec is not copied.
+nospec_run() {
+  new_repo
+  rewrite "$WD/plan-2026-12-09.md" awk '
+    FNR == NR { if (/^- \*\*AC-[0-9]+\.\*\*/) criteria = criteria $0 "\n"; next }
+    /^\*\*Spec\.\*\*/ { $0 = "**Spec.** None" }
+    /^## Tier 1:/ { printf "## Acceptance Criteria\n\n%s\n", criteria }
+    1
+  ' "$WD/spec-2026-12-08.md"
+  rm "$WD/spec-2026-12-08.md"
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 0
+}
+
+# new_run with the plan split into one tier file per tier. The index keeps the lines before
+# ## Tier 1:, then a ## Tier Files section that links each tier file.
+split_run() {
+  new_repo
+  local plan=$WD/plan-2026-12-09.md n
+  for n in 1 2; do
+    {
+      printf '# Plan: Word stats, tier %s\n\n' "$n"
+      awk -v heading="## Tier $n:" '/^##? / { on = index($0, heading) == 1 } on' "$plan"
+    } > "$WD/plan-2026-12-09-t$n.md"
+  done
+  rewrite "$plan" awk '/^## Tier 1:/ { exit } 1'
+  printf '## Tier Files\n\n' >> "$plan"
+  for n in 1 2; do
+    printf -- '- [Tier %s](plan-2026-12-09-t%s.md)\n' "$n" "$n" >> "$plan"
+  done
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 0
+}
+
 # Sets OUT to the output of next, and STEP to its step.
 next_step() {
   run_py next "$LOG"
@@ -47,6 +82,17 @@ next_step() {
 key() {
   printf '%s\n' "$OUT" |
     awk -v k="$1=" 'index($0, k) == 1 && !done { print substr($0, length(k) + 1); done = 1 }'
+}
+
+# Prints the value of every $1= line of OUT, one per line.
+keys() {
+  printf '%s\n' "$OUT" | awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1) }'
+}
+
+# Prints the names of the keys of OUT after the 7 that every step prints, on one line.
+kind_keys() {
+  printf '%s\n' "$OUT" |
+    awk 'NR > 7 { sub(/=.*/, ""); printf "%s%s", sep, $0; sep = " " } END { print "" }'
 }
 
 # Pipes each argument after the result, as one line, into record for the current step.
@@ -64,10 +110,97 @@ advance() {
       rec ok 'SKILL: code-skillset:deep-review' 'SKILL: code-skillset:validate-review' \
         'SKILL: code-skillset:fix-review' ;;
     find-tests) rec ok 'SUITE: python3 -m unittest' 'SUBSET: python3 -m unittest <module>' ;;
-    run-tests) rec ok ;;
+    run-tests | triage) rec ok ;;
+    unit)
+      printf '%s\n' "$STEP" > "$WT/$STEP.txt"
+      rec ok "TESTS: python3 -m unittest tests.$STEP" ;;
+    fixtures)
+      mkdir -p "$WT/fixtures"
+      printf '%s\n' "$STEP" > "$WT/fixtures/$STEP.txt"
+      rec ok "FILES: fixtures/$STEP.txt" 'TESTS: none' ;;
+    tests)
+      mkdir -p "$WT/tests"
+      printf '%s\n' "$STEP" > "$WT/tests/$STEP.txt"
+      rec ok "TESTS: python3 -m unittest tests.$STEP" ;;
+    interface)
+      write_output
+      rec done ;;
+    agent-test)
+      write_output
+      rec ok ;;
+    child)
+      fake_review
+      rec done ;;
+    commit) run_py commit "$LOG" "$STEP" ;;
     *) fail "advance has no action for KIND=$(key KIND)" ;;
   esac
   assert_status 0
+}
+
+# Writes the file that OUTPUT names.
+write_output() {
+  mkdir -p "$(dirname "$(key OUTPUT)")"
+  printf '# %s\n' "$STEP" > "$(key OUTPUT)"
+}
+
+# Does what the child of the current step does, with the files of the review variant that
+# REVIEW_<label> names, else $REVIEW, else clean. A -review child makes the next numbered review
+# directory. A -validate or -fix child writes into the directory at the end of its PROMPT. A -fix
+# child also changes the worktree, unless FIX_CHANGE_<label> or FIX_CHANGE is 0.
+fake_review() {
+  local label name variant change dir last
+  label=${STEP%-*}
+  name=$(printf '%s' "$label" | tr - _)
+  variant=REVIEW_$name
+  variant=$REPO/tests/fixtures/implement/reviews/${!variant:-${REVIEW:-clean}}
+  change=FIX_CHANGE_$name
+  change=${!change:-${FIX_CHANGE:-1}}
+  dir=$(key PROMPT)
+  dir=${dir##* }
+  case $STEP in
+    *-review)
+      mkdir -p "$WD/reviews"
+      last=$(ls "$WD/reviews" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p' | sort -n | tail -n 1)
+      dir=$WD/reviews/$(printf '%02d' $((10#${last:-0} + 1)))-$label
+      mkdir "$dir"
+      cp "$variant/report.md" "$dir/" ;;
+    *-validate)
+      cp "$variant/validation.md" "$dir/"
+      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null ;;
+    *-fix)
+      [ ! -f "$variant/fixes.md" ] || cp "$variant/fixes.md" "$dir/"
+      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null
+      [ "$change" = 0 ] || printf '%s\n' "$label" > "$WT/$label-fix.txt" ;;
+  esac
+}
+
+# Calls next_step and advance until STEP is $1, and fails when it meets stopped or done first. When
+# ON_STEP names a function, calls it after each next_step.
+drive_to() {
+  while :; do
+    next_step
+    [ -z "${ON_STEP:-}" ] || "$ON_STEP"
+    [ "$STEP" != "$1" ] || return 0
+    case $STEP in
+      stopped | done) fail "$(printf 'drive_to %s met STEP=%s:\n%s' "$1" "$STEP" "$OUT")" ;;
+    esac
+    advance
+  done
+}
+
+# Prints the Commit cell of the newest row of step $1.
+commit_of() {
+  awk -F ' *[|] *' -v step="$1" '/^## / { exit } $2 == step { commit = $5 } END { print commit }' \
+    "$LOG"
+}
+
+assert_same_commit() {
+  assert_eq "$(git -C "$WT" rev-parse "$1^{commit}")" "$(git -C "$WT" rev-parse "$2^{commit}")"
+}
+
+# Fails unless the text $1 holds $2 as a whole word.
+assert_word() {
+  grep -q -w -F -e "$2" <<< "$1" || fail "$(printf 'expected the word %s in:\n%s' "$2" "$1")"
 }
 
 # Prints the keys of the log's Hashes table, one per line.
@@ -388,4 +521,280 @@ test_old_python_exits_2() {
   assert_contains "$stderr" 3.11
   assert_contains "$stderr" 3.10.0
   assert_eq '' "$stdout"
+}
+
+# Appends "<STEP> <KIND>" to $SANDBOX/steps, or "done" for STEP=done. Checks that every other step
+# prints the 7 common keys first, at attempt 1.
+collect_steps() {
+  if [ "$STEP" = done ]; then
+    printf 'done\n' >> "$SANDBOX/steps"
+    return
+  fi
+  printf '%s %s\n' "$STEP" "$(key KIND)" >> "$SANDBOX/steps"
+  assert_eq "$(printf '%s\n' STEP KIND ATTEMPT WORK_DIR WORKTREE SPEC SUBSET)" \
+    "$(printf '%s\n' "$OUT" | sed -n '1,7s/=.*//p')"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+# Appends "<STEP> <PROMPT>" to $SANDBOX/prompts for each child step.
+collect_prompts() {
+  [ "$(key KIND)" != child ] || printf '%s %s\n' "$STEP" "$(key PROMPT)" >> "$SANDBOX/prompts"
+}
+
+# Prints the PROMPT that collect_prompts saved for step $1.
+prompt_of() {
+  awk -v step="$1" '$1 == step { sub(/^[^ ]+ /, ""); print; exit }' "$SANDBOX/prompts"
+}
+
+# Prints a checksum of every file under $WD outside worktree/, the refs, and the worktree HEAD.
+snapshot() {
+  (cd "$WD" && find . -path ./worktree -prune -o -type f -print) | LC_ALL=C sort |
+    while IFS= read -r file; do
+      printf '%s %s\n' "$(cksum < "$WD/$file")" "$file"
+    done
+  git -C "$PROJ" for-each-ref
+  git -C "$WT" rev-parse HEAD
+}
+
+# Runs triage.py summary on the review variant $1.
+variant_summary() {
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" summary \
+    "$REPO/tests/fixtures/implement/reviews/$1"
+  assert_status 0
+}
+
+# Prints "<ID> | <Severity> | <status>" for each line under "Needs you:" in stdout.
+needs_you() {
+  printf '%s\n' "$stdout" | awk -F ' [|] ' 'on { print $1 " | " $2 " | " $3 } $0 == "Needs you:" { on = 1 }'
+}
+
+test_full_run_follows_the_step_order() {
+  new_run
+  ON_STEP=collect_steps
+  drive_to done
+  assert_eq "$(cat "$REPO/tests/fixtures/implement/steps.txt")" "$(cat "$SANDBOX/steps")"
+  assert_eq "$(printf '%s-gate ok\n' t1-implementation t1-fixtures t1-tests t2-implementation \
+    t2-tests final-r1)" "$(rows | grep -e '-gate ')"
+  assert_eq '- **Status:** complete' "$(grep '^- \*\*Status:\*\*' "$LOG")"
+}
+
+test_step_keys_match_their_kind() {
+  new_run
+  drive_to t1-U1
+  assert_eq 'TIER UNIT PLAN_FILE' "$(kind_keys)"
+  drive_to t1-implementation-commit
+  assert_eq MESSAGE "$(kind_keys)"
+  assert_eq 't1-implementation: Words are split, counted, and ranked' "$(key MESSAGE)"
+  drive_to t1-implementation-fix
+  assert_eq 'PROMPT LOG' "$(kind_keys)"
+  assert_eq "$WD/logs/t1-implementation-fix.json" "$(key LOG)"
+  drive_to t1-implementation-tests
+  assert_eq TESTS "$(kind_keys)"
+  drive_to t1-fixtures
+  assert_eq 'TIER PLAN_FILE' "$(kind_keys)"
+  assert_eq 1 "$(key TIER)"
+  assert_eq "$WD/plan-2026-12-09.md" "$(key PLAN_FILE)"
+  drive_to t1-interface
+  assert_eq 'TIER OUTPUT' "$(kind_keys)"
+  assert_eq "$WD/interfaces/t1.md" "$(key OUTPUT)"
+  drive_to t1-T3
+  assert_eq 'TEST PLAN_FILE OUTPUT' "$(kind_keys)"
+  assert_eq T3 "$(key TEST)"
+  assert_eq "$WD/agent-tests/T3.md" "$(key OUTPUT)"
+  drive_to t2-tests
+  assert_eq 'TIER PLAN_FILE INTERFACES FIXTURES' "$(kind_keys)"
+  assert_eq "$WD/interfaces/t1.md, $WD/interfaces/t2.md" "$(key INTERFACES)"
+  assert_eq fixtures/t1-fixtures.txt "$(key FIXTURES)"
+}
+
+test_commit_messages_follow_fr14() {
+  new_run
+  drive_to done
+  t1='Words are split, counted, and ranked'
+  t2='wordstats prints a report, and the README documents it'
+  assert_eq "$(printf '%s\n' "t1-implementation: $t1" 't1-implementation: review fixes' \
+    "t1-fixtures: $t1" 't1-fixtures: review fixes' "t1-tests: $t1" 't1-tests: review fixes' \
+    "t2-implementation: $t2" 't2-implementation: review fixes' "t2-tests: $t2" \
+    't2-tests: review fixes' 'final-r1: review fixes')" \
+    "$(git log --reverse --format=%s "$START..feature/wordstats")"
+  assert_eq "$(printf '%s\n' 'suite-commit empty' 'final-suite-commit empty')" \
+    "$(rows | grep -e '^suite-commit ' -e '^final-suite-commit ')"
+}
+
+test_empty_stream_commit_skips_its_checkpoint() {
+  new_run
+  drive_to t1-U1
+  rec ok 'TESTS: none'
+  assert_status 0
+  next_step
+  assert_eq t1-U2 "$STEP"
+  rec ok 'TESTS: none'
+  assert_status 0
+  next_step
+  assert_eq t1-implementation-commit "$STEP"
+  run_py commit "$LOG" "$STEP"
+  assert_status 0
+  assert_eq RESULT=empty "$stdout"
+  assert_eq 't1-implementation-commit empty' "$(rows | grep '^t1-implementation-commit ')"
+  next_step
+  assert_eq t1-fixtures "$STEP"
+}
+
+test_commit_records_a_newer_head() {
+  new_run
+  drive_to t1-implementation-commit
+  git -C "$WT" add -A
+  git -C "$WT" commit -q -m manual
+  count=$(git rev-list --count feature/wordstats)
+  run_py commit "$LOG" t1-implementation-commit
+  assert_status 0
+  OUT=$stdout
+  assert_eq 'RESULT COMMIT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
+  assert_eq ok "$(key RESULT)"
+  assert_same_commit feature/wordstats "$(key COMMIT)"
+  assert_eq manual "$(git log -1 --format=%s feature/wordstats)"
+  assert_eq "$count" "$(git rev-list --count feature/wordstats)"
+}
+
+test_review_prompts_name_labels_and_bases() {
+  new_run
+  ON_STEP=collect_prompts
+  drive_to done
+  labels=(t1-implementation t1-fixtures t1-tests t2-implementation t2-tests final-r1)
+  bases=("$START" "$(commit_of t1-implementation-fixes-commit)" \
+    "$(commit_of t1-fixtures-fixes-commit)" "$(commit_of t1-tests-fixes-commit)" \
+    "$(commit_of t2-implementation-fixes-commit)" "$START")
+  assert_eq "$(printf '%s-review\n' "${labels[@]}")" \
+    "$(awk '$1 ~ /-review$/ { print $1 }' "$SANDBOX/prompts")"
+  for i in 0 1 2 3 4 5; do
+    label=${labels[$i]}
+    prompt=$(prompt_of "$label-review")
+    base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
+    assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label $label --no-fetch" \
+      "$prompt"
+    assert_same_commit "${bases[$i]}" "$base"
+    dir=$WD/reviews/0$((i + 1))-$label
+    assert_eq "/code-skillset:validate-review $dir" "$(prompt_of "$label-validate")"
+    assert_eq "/code-skillset:fix-review --auto $dir" "$(prompt_of "$label-fix")"
+  done
+}
+
+test_review_base_skips_an_empty_fixes_commit() {
+  new_run
+  FIX_CHANGE_t1_implementation=0
+  drive_to t1-fixtures-review
+  assert_eq 't1-implementation-fixes-commit empty' "$(rows | grep '^t1-implementation-fixes-commit ')"
+  assert_same_commit "$(commit_of t1-implementation-commit)" \
+    "$(printf '%s\n' "$(key PROMPT)" | awk '{ print $3 }')"
+}
+
+test_spec_none_omits_the_spec_flag() {
+  nospec_run
+  drive_to t1-implementation-review
+  assert_eq none "$(key SPEC)"
+  case $(key PROMPT) in *--spec*) fail "PROMPT holds --spec: $(key PROMPT)" ;; esac
+  assert_contains "$(key PROMPT)" "--plan $WD/plan-2026-12-09.md"
+}
+
+test_review_tests_list_each_command_once() {
+  new_run
+  REVIEW_t1_implementation=tests-lines
+  drive_to t1-implementation-tests
+  assert_eq "$(printf '%s\n' 'python3 -m unittest tests.a' 'python3 -m unittest tests.b')" \
+    "$(keys TESTS)"
+}
+
+test_review_tests_without_commands_are_skipped() {
+  new_run
+  REVIEW_t1_implementation=no-tests
+  drive_to t1-implementation-fix
+  advance
+  next_step
+  assert_eq t1-implementation-fixes-commit "$STEP"
+  grep -q -x -F '| t1-implementation-tests | 1 | ok | | TESTS: none |' "$LOG" ||
+    fail "the log lacks the t1-implementation-tests row: $(rows)"
+}
+
+test_review_dir_is_the_highest_new_one() {
+  new_run
+  drive_to t1-implementation-review
+  mkdir -p "$WD/reviews/01-t1-implementation" "$WD/reviews/02-t1-implementation"
+  cp "$REPO/tests/fixtures/implement/reviews/clean/report.md" "$WD/reviews/02-t1-implementation/"
+  rec done
+  assert_status 0
+  assert_eq RESULT=ok "$stdout"
+  next_step
+  assert_contains "$(grep '^| t1-implementation-review |' "$LOG")" \
+    'REVIEW: reviews/02-t1-implementation'
+  assert_eq "/code-skillset:validate-review $WD/reviews/02-t1-implementation" "$(key PROMPT)"
+}
+
+test_split_plan_names_its_tier_files() {
+  split_run
+  drive_to t1-U1
+  assert_eq "$WD/plan-2026-12-09-t1.md" "$(key PLAN_FILE)"
+  drive_to t2-U3
+  assert_eq "$WD/plan-2026-12-09-t2.md" "$(key PLAN_FILE)"
+}
+
+test_done_writes_the_batch_once() {
+  new_run
+  drive_to done
+  snapshot > "$SANDBOX/before"
+  for n in 1 2; do
+    run_py next "$LOG"
+    assert_status 0
+    assert_eq STEP=done "$stdout"
+  done
+  snapshot > "$SANDBOX/after"
+  cmp -s "$SANDBOX/before" "$SANDBOX/after" || fail "$(diff "$SANDBOX/before" "$SANDBOX/after")"
+  batch=$(awk 'on { print } $0 == "## Final Batch" { on = 1 }' "$LOG")
+  [ -n "$(printf '%s' "$batch" | tr -d '[:space:]')" ] || fail "the Final Batch section is empty"
+}
+
+test_batch_prints_the_final_batch() {
+  new_run
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq '## Final Batch' "$(sed -n 1p <<< "$stdout")"
+  assert_contains "$stdout" feature/wordstats
+  assert_contains "$stdout" "$WD/worktree"
+  assert_eq 11 "$(git rev-list --count "$START..feature/wordstats")"
+  for sha in $(git rev-list "$START..feature/wordstats"); do
+    assert_word "$stdout" "$(git rev-parse --short "$sha")"
+  done
+  assert_word "$stdout" T5
+  assert_contains "$stdout" 'final-suite: ok'
+  assert_contains "$stdout" 'Nothing was pushed or merged.'
+}
+
+test_batch_refuses_an_unfinished_run() {
+  new_run
+  run_py batch "$LOG"
+  assert_status 1
+}
+
+test_review_variants_match_their_summaries() {
+  variant_summary clean
+  assert_contains "$stdout" 'Verdicts: 0 open,'
+  assert_contains "$(grep '^Statuses:' <<< "$stdout")" '1 fixed'
+  assert_contains "$stdout" 'Needs you: none'
+  variant_summary major-blocked
+  assert_eq 'LOG-3 | Major | blocked' "$(needs_you)"
+  variant_summary major-fixed
+  assert_contains "$stdout" 'Needs you: none'
+  variant_summary below-major
+  assert_eq "$(printf '%s\n' 'DES-1 | Suggestion | awaiting-decision' 'STY-1 | Style | blocked')" \
+    "$(needs_you)"
+  variant_summary queued
+  assert_contains "$(grep '^Statuses:' <<< "$stdout")" '1 queued'
+  variant_summary in-progress
+  assert_contains "$(grep '^Statuses:' <<< "$stdout")" '1 in-progress'
+  variant_summary open
+  assert_contains "$stdout" 'Verdicts: 1 open,'
+  variant_summary tests-lines
+  assert_contains "$stdout" 'Needs you: none'
+  variant_summary no-tests
+  assert_contains "$stdout" 'Needs you: none'
 }
