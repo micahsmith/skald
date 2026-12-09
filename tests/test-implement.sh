@@ -798,3 +798,393 @@ test_review_variants_match_their_summaries() {
   variant_summary no-tests
   assert_contains "$stdout" 'Needs you: none'
 }
+
+# Fails unless OUT is the 4-line stop block.
+assert_stopped() {
+  assert_eq stopped "$STEP"
+  assert_eq 'STEP REASON DETAIL NEXT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
+}
+
+test_unit_red_retries_then_stops() {
+  new_run
+  drive_to t1-U1
+  rec red 'TESTS: python3 -m unittest tests.u1'
+  assert_status 0
+  next_step
+  assert_eq t1-U1 "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  assert_eq 'python3 -m unittest tests.u1' "$(keys TESTS)"
+  rec red 'TESTS: python3 -m unittest tests.u1'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_word "$(key REASON)" t1-U1
+  assert_contains "$(key DETAIL)" 'python3 -m unittest tests.u1'
+  assert_contains "$(key NEXT)" "$WD/worktree"
+}
+
+test_fixtures_red_retries_then_stops() {
+  new_run
+  drive_to t1-fixtures
+  rec red 'TESTS: python3 -m unittest tests.f1'
+  assert_status 0
+  next_step
+  assert_eq t1-fixtures "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  assert_eq 'python3 -m unittest tests.f1' "$(keys TESTS)"
+  rec red 'TESTS: python3 -m unittest tests.f1'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_word "$(key REASON)" t1-fixtures
+}
+
+test_tests_red_goes_to_triage_then_stops() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  assert_status 0
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  assert_eq triage "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+  assert_eq 'FOR PLAN_FILE TESTS' "$(kind_keys)"
+  assert_eq t1-tests "$(key FOR)"
+  assert_eq "$WD/plan-2026-12-09.md" "$(key PLAN_FILE)"
+  assert_eq 'python3 -m unittest tests.t1' "$(keys TESTS)"
+  rec red
+  assert_status 0
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_word "$(key REASON)" t1-tests
+}
+
+test_triage_ok_passes_the_step() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  rec ok
+  assert_status 0
+  next_step
+  assert_eq t1-T3 "$STEP"
+}
+
+test_agent_test_mismatch_goes_to_triage_then_the_performer() {
+  new_run
+  drive_to t1-T3
+  rec mismatch
+  assert_status 0
+  next_step
+  assert_eq t1-T3-triage "$STEP"
+  assert_eq 'FOR PLAN_FILE RECORD' "$(kind_keys)"
+  assert_eq t1-T3 "$(key FOR)"
+  assert_eq "$WD/agent-tests/T3.md" "$(key RECORD)"
+  rec ok
+  assert_status 0
+  next_step
+  assert_eq t1-T3 "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  rec mismatch
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_eq "$WD/agent-tests/T3.md" "$(key DETAIL)"
+}
+
+test_review_tests_red_go_to_triage_then_stop() {
+  new_run
+  drive_to t1-implementation-tests
+  rec red
+  assert_status 0
+  next_step
+  assert_eq t1-implementation-tests-triage "$STEP"
+  assert_eq t1-implementation-tests "$(key FOR)"
+  assert_eq 'python3 -m unittest tests.test_sty' "$(keys TESTS)"
+  rec red
+  assert_status 0
+  next_step
+  assert_eq t1-implementation-tests-triage "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+}
+
+test_suite_triage_fixes_are_committed() {
+  new_run
+  drive_to suite
+  rec red
+  assert_status 0
+  next_step
+  assert_eq suite-triage "$STEP"
+  assert_eq "$WD/plan-2026-12-09.md" "$(key PLAN_FILE)"
+  printf 'fix\n' > "$WT/suite-fix.txt"
+  rec ok
+  assert_status 0
+  next_step
+  assert_eq suite-commit "$STEP"
+  assert_eq 'suite: test fixes' "$(key MESSAGE)"
+  advance
+  assert_eq 'suite: test fixes' "$(git -C "$WT" log -1 --format=%s)"
+}
+
+test_final_suite_red_twice_stops() {
+  new_run
+  drive_to final-suite
+  rec red
+  assert_status 0
+  next_step
+  assert_eq final-suite-triage "$STEP"
+  rec red
+  assert_status 0
+  next_step
+  assert_eq final-suite-triage "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+}
+
+test_triaged_suite_is_ok_in_the_batch() {
+  new_run
+  drive_to final-suite
+  rec red
+  next_step
+  assert_eq final-suite-triage "$STEP"
+  rec ok
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" 'final-suite: ok'
+}
+
+test_baseline_red_has_no_triage() {
+  new_run
+  drive_to baseline
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+  if rows | grep -q '^baseline-triage '; then
+    fail "a row names baseline-triage: $(rows)"
+  fi
+}
+
+test_tests_none_passes() {
+  new_run
+  drive_to t1-U1
+  rec ok 'TESTS: none'
+  assert_status 0
+  next_step
+  assert_eq t1-U2 "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+test_needs_fixture_extends_once_then_stops() {
+  new_run
+  drive_to t1-tests
+  rec needs-fixture 'REASON: a file with no words'
+  assert_status 0
+  next_step
+  assert_eq t1-fixtures-extend "$STEP"
+  assert_eq fixtures "$(key KIND)"
+  assert_eq 'TIER PLAN_FILE REQUEST' "$(kind_keys)"
+  assert_eq 'a file with no words' "$(key REQUEST)"
+  printf '\n' > "$WT/fixtures/empty.txt"
+  rec ok 'FILES: fixtures/empty.txt' 'TESTS: none'
+  assert_status 0
+  next_step
+  assert_eq t1-tests "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  assert_eq 'fixtures/t1-fixtures.txt, fixtures/empty.txt' "$(key FIXTURES)"
+  rec needs-fixture 'REASON: a file with no words'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 'a file with no words'
+}
+
+test_deviation_at_major_stops() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  next_step
+  rec deviation 'DEVIATION: Major — test_empty — returns 3'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" Major
+  assert_contains "$(key REASON)" test_empty
+}
+
+test_removed_case_reaches_the_batch() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  next_step
+  rec ok 'REMOVED: test_extra — checks empty input — raises KeyError'
+  assert_status 0
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" 'test_extra — checks empty input — raises KeyError'
+}
+
+test_removed_case_of_a_red_triage_reaches_the_batch() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  next_step
+  rec red 'REMOVED: test_a — checks a — raises KeyError'
+  assert_status 0
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  rec ok 'REMOVED: test_b — checks b — returns 0'
+  assert_status 0
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" 'test_a — checks a — raises KeyError'
+  assert_contains "$stdout" 'test_b — checks b — returns 0'
+}
+
+test_review_child_without_report_retries_then_stops() {
+  new_run
+  drive_to t1-implementation-review
+  prompt=$(key PROMPT)
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  assert_eq t1-implementation-review "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  assert_eq "$prompt" "$(key PROMPT)"
+  rec done
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_eq "$WD/logs/t1-implementation-review.json" "$(key DETAIL)"
+}
+
+test_validate_with_an_open_verdict_fails() {
+  new_run
+  REVIEW=open
+  drive_to t1-implementation-validate
+  advance
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  assert_eq t1-implementation-validate "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+}
+
+test_fix_with_an_in_progress_row_fails() {
+  new_run
+  REVIEW=in-progress
+  drive_to t1-implementation-fix
+  advance
+  assert_eq RESULT=failed "$stdout"
+}
+
+test_validate_with_a_failing_summary_fails() {
+  new_run
+  drive_to t1-implementation-validate
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" summary \
+    "$WD/reviews/01-t1-implementation"
+  assert_status 1
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+}
+
+test_interface_without_its_file_retries_then_stops() {
+  new_run
+  drive_to t1-interface
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  assert_eq t1-interface "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+  rec done
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_eq "$WD/interfaces/t1.md" "$(key DETAIL)"
+}
+
+test_gate_stops_on_a_major_row() {
+  new_run
+  REVIEW_t1_implementation=major-blocked
+  drive_to t1-implementation-fixes-commit
+  advance
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 't1-implementation gate'
+  assert_word "$(key REASON)" LOG-3
+  assert_contains "$(key REASON)" Major
+  assert_contains "$(key REASON)" blocked
+  assert_eq "$WD/reviews/01-t1-implementation" "$(key DETAIL)"
+  assert_contains "$(key NEXT)" "In $WD/worktree"
+  assert_contains "$(key NEXT)" "/code-skillset:fix-review $WD/reviews/01-t1-implementation"
+  assert_eq 't1-implementation-gate stop' "$(rows | grep '^t1-implementation-gate ')"
+}
+
+test_gate_stops_on_a_queued_row() {
+  new_run
+  drive_to t1-implementation-fixes-commit
+  cp "$REPO/tests/fixtures/implement/reviews/queued/validation.md" \
+    "$REPO/tests/fixtures/implement/reviews/queued/fixes.md" "$WD/reviews/01-t1-implementation/"
+  advance
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" queued
+}
+
+test_gate_passes_below_major() {
+  new_run
+  REVIEW_t1_implementation=below-major
+  drive_to t1-fixtures
+  assert_eq 't1-implementation-gate ok' "$(rows | grep '^t1-implementation-gate ')"
+}
+
+# Records blocked for t1-U2, and checks the stop that follows.
+block_t1_u2() {
+  new_run
+  drive_to t1-U2
+  rec blocked 'REASON: the plan leaves the tie order open'
+  assert_status 0
+  next_step
+  assert_stopped
+}
+
+test_blocked_stops_the_run() {
+  block_t1_u2
+  assert_word "$(key REASON)" t1-U2
+  assert_contains "$(key REASON)" 'the tie order open'
+  assert_eq "$WD/plan-2026-12-09.md" "$(key DETAIL)"
+  stop=$(grep '^| t1-U2 | [0-9]* | stop |' "$LOG")
+  for name in CAUSE REASON DETAIL NEXT; do
+    assert_contains "$stop" "$name: "
+  done
+}
+
+test_stopped_run_prints_the_same_stop() {
+  block_t1_u2
+  sum=$(cksum < "$LOG")
+  run_py next "$LOG"
+  assert_status 0
+  first=$stdout
+  run_py next "$LOG"
+  assert_status 0
+  assert_eq "$first" "$stdout"
+  assert_eq "$sum" "$(cksum < "$LOG")"
+}

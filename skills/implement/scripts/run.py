@@ -140,9 +140,8 @@ class Refused(Exception):
 class Stop:
     """A stop that next records. what_next is the NEXT text before "Then run /implement"."""
 
-    def __init__(self, step, attempt, reason, detail, what_next, cause):
+    def __init__(self, step, reason, detail, what_next, cause):
         self.step = step
-        self.attempt = attempt
         self.reason = reason
         self.detail = detail
         self.what_next = what_next
@@ -173,11 +172,16 @@ class Run:
             row.step == "resume" and row.result == "ok" for row in rows[self.stop_index + 1:])
 
     def passed(self, step):
+        """Tells whether the newest row of the step is ok or empty, or is red with a triage after it
+        whose newest row is ok."""
         if step == "probe":
             return any(row.step == "probe" and row.result == "ok"
                        for row in self.log.rows[self.resume_index + 1:])
-        rows = [row for row in self.log.rows if row.step == step]
-        return bool(rows) and rows[-1].result in ("ok", "empty")
+        newest = self.latest(step)
+        if newest and newest.result == "red":
+            triage = self.rows_after(step + "-triage", newest)
+            return bool(triage) and triage[-1].result == "ok"
+        return bool(newest) and newest.result in ("ok", "empty")
 
     def tries(self, step):
         """Returns the rows of the step that count toward its attempt number."""
@@ -185,6 +189,11 @@ class Run:
         if step == "probe":
             start = max(start, self.resume_index + 1)
         return [row for row in self.log.rows[start:] if row.step == step]
+
+    def rows_after(self, step, row):
+        """Returns the rows of the step that come after the row."""
+        index = next(index for index, found in enumerate(self.log.rows) if found is row)
+        return [found for found in self.log.rows[index + 1:] if found.step == step]
 
     def newest_ok(self, step):
         for row in reversed(self.log.rows):
@@ -401,7 +410,7 @@ def sequence(run):
     yield commit_step("suite-commit", "suite: test fixes")
     yield from checkpoint(run, "final-r1", run.start)
     if not round_ends(run, "final-r1"):
-        yield Stop("final-r2-review", 1, "final loop: round 2 is not built", run.log.path,
+        yield Stop("final-r2-review", "final loop: round 2 is not built", run.log.path,
                    "Review the fixes of final-r1 in %s by hand" % run.worktree, "final-loop")
     if round_commits(run, "final-r1"):
         yield Step("final-suite", "run-tests", [("TESTS", run.suite)])
@@ -583,7 +592,7 @@ def gate(run, step, label, folder):
                 for count, status in left))
     if not causes:
         return None
-    return Stop(step.ident, step.attempt, "%s gate: %s" % (label, "; ".join(causes)), folder,
+    return Stop(step.ident, "%s gate: %s" % (label, "; ".join(causes)), folder,
                 "In %s, run /%s %s" % (run.worktree, run.skill_names()[2], folder), "gate")
 
 
@@ -596,12 +605,9 @@ def current(run, act=False):
             return step
         if run.passed(step.ident):
             continue
-        tries = run.tries(step.ident)
-        step.attempt = len(tries) + 1
-        if tries:
-            return failure(run, step, tries[-1])
-        if step.perform is None or not act:
-            return step
+        found = attempt(run, step, run.tries(step.ident))
+        if found is not step or step.perform is None or not act:
+            return found
         stop = step.perform(step)
         if stop:
             return stop
@@ -609,25 +615,117 @@ def current(run, act=False):
     return None
 
 
-def failure(run, step, row):
-    """Returns the Stop that follows the failed row of a step."""
+def attempt(run, step, tries):
+    """Returns the step at the attempt after its rows in tries, or what follows its newest row when
+    that row failed."""
+    step.attempt = len(tries) + 1
+    return after(run, step, tries) if tries else step
+
+
+def after(run, step, tries):
+    """Returns what follows the newest row of the step, which failed, as the spec's FR-17 and FR-32
+    state: the step again, a triage step, a fixtures extension, or a Stop."""
+    row = tries[-1]
+    keys = dict(step.keys)
+    if row.result == "blocked":
+        return Stop(step.ident, "%s: %s" % (step.ident, "; ".join(row.values("REASON"))),
+                    keys["PLAN_FILE"], "Resolve the reason", "blocked")
     if step.kind == "probe":
-        return Stop(step.ident, row.attempt, "probe: " + "; ".join(row.values("REASON")),
+        return Stop(step.ident, "probe: " + "; ".join(row.values("REASON")),
                     os.path.join(run.work_dir, "logs", "probe.jsonl"),
                     "Fix the cause in the settings", "probe")
     if step.kind == "find-tests":
-        return Stop(step.ident, row.attempt, "test-commands: " + "; ".join(row.values("REASON")),
+        return Stop(step.ident, "test-commands: " + "; ".join(row.values("REASON")),
                     run.log.path, "Add the command that runs the whole suite, and the form that "
                     "runs a subset of the tests, to the project guidance, such as CLAUDE.md",
                     "test-commands")
     if step.ident == "baseline":
         failed = row.values("FAILED")
-        return Stop(step.ident, row.attempt,
-                    "baseline: " + ("; ".join(failed) or "the suite is red"), run.suite,
-                    "Fix the failures in %s. The changes join the first commit" % run.worktree,
-                    "baseline")
-    return Stop(step.ident, row.attempt, "%s: the step is %s" % (step.ident, row.result),
-                run.log.path, "Read the rows of %s in the run log" % step.ident, "result")
+        return Stop(step.ident, "baseline: " + ("; ".join(failed) or "the suite is red"),
+                    run.suite, "Fix the failures in %s. The changes join the first commit"
+                    % run.worktree, "baseline")
+    if step.kind == "run-tests" or (step.kind == "tests" and row.result == "red"):
+        return triage(run, step, row)
+    if step.kind == "agent-test":
+        if len(tries) < 2:
+            return triage(run, step, row)
+        return Stop(step.ident, "%s: the agent test is a mismatch at attempt 2" % step.ident,
+                    keys["OUTPUT"], "Fix the code in %s" % run.worktree, "mismatch")
+    if row.result == "needs-fixture":
+        if [found.result for found in tries].count("needs-fixture") < 2:
+            return extend(run, step, row)
+        return Stop(step.ident, "%s: the tests need a fixture again: %s" % (
+            step.ident, "; ".join(row.values("REASON"))), keys["PLAN_FILE"], "Resolve the reason",
+            "needs-fixture")
+    if len(tries) < 2:
+        step.keys += [("TESTS", command) for command in row.values("TESTS")]
+        return step
+    if step.kind == "interface":
+        return Stop(step.ident, "%s: the interface agent wrote no snapshot in 2 attempts"
+                    % step.ident, keys["OUTPUT"], "Check the output of the interface agent",
+                    "interface")
+    if step.kind == "child":
+        return Stop(step.ident, "%s: the child failed its check in 2 attempts" % step.ident,
+                    keys["LOG"], "Read the log", "child")
+    return red(run, step.ident, row, "the tests are red at attempt 2",
+               "; ".join(row.values("TESTS")))
+
+
+def red(run, ident, row, cause, detail):
+    """Returns the Stop of a step whose tests are red at the end of their row in FR-17."""
+    failed = row.values("FAILED")
+    return Stop(ident, "%s: %s%s" % (ident, cause, ": " + "; ".join(failed) if failed else ""),
+                detail, "Fix the code in %s" % run.worktree, "red")
+
+
+def triage(run, step, row):
+    """Returns what follows the red or mismatch row of a step: its triage step, the step again after
+    the triage of an agent test passed, or a Stop."""
+    keys = [("FOR", step.ident), ("PLAN_FILE", tier_file(run, step.ident))]
+    if step.kind == "agent-test":
+        commands = []
+        keys.append(("RECORD", dict(step.keys)["OUTPUT"]))
+    else:
+        commands = row.values("TESTS") if step.kind == "tests" else [
+            value for key, value in step.keys if key == "TESTS"]
+        keys += [("TESTS", command) for command in commands]
+    found = Step(step.ident + "-triage", "triage", keys)
+    tries = run.rows_after(found.ident, row)
+    found.attempt = len(tries) + 1
+    newest = tries[-1] if tries else Row(found.ident, 0, "")
+    if newest.result == "ok":
+        return step
+    if newest.result == "blocked":
+        return after(run, found, tries)
+    detail = "; ".join(commands) or dict(keys).get("RECORD")
+    if newest.result == "deviation":
+        return Stop(step.ident, "%s: deviation: %s" % (
+            step.ident, "; ".join(newest.values("DEVIATION"))), detail,
+            "Fix the code in %s, or remove the case" % run.worktree, "deviation")
+    if len(tries) < 2:
+        return found
+    return red(run, step.ident, newest, "the tests are red after 2 triages", detail)
+
+
+def extend(run, step, row):
+    """Returns what follows the needs-fixture row of a tests step: its fixtures extension, or the
+    tests step again once the extension passed."""
+    keys = dict(step.keys)
+    found = Step("t%s-fixtures-extend" % keys["TIER"], "fixtures", [
+        ("TIER", keys["TIER"]), ("PLAN_FILE", keys["PLAN_FILE"]),
+        ("REQUEST", "; ".join(row.values("REASON")))])
+    tries = run.rows_after(found.ident, row)
+    if tries and tries[-1].result == "ok":
+        return step
+    return attempt(run, found, tries)
+
+
+def tier_file(run, ident):
+    """Returns the file that holds the tier of a step ID that starts with t<n>-, else the plan."""
+    match = re.match(r"t(\d+)-", ident)
+    files = [tier.source.name for tier in run.plan.tiers
+             if match and tier.number == int(match.group(1))]
+    return files[0] if files else run.plan_path
 
 
 def print_stop(row):
@@ -647,7 +745,7 @@ def command_next(log_path):
     count = len(run.log.rows)
     found = current(run, act=True)
     if isinstance(found, Stop):
-        row = Row(found.step, found.attempt, "stop", "", "\n".join((
+        row = Row(found.step, max(1, len(run.tries(found.step))), "stop", "", "\n".join((
             "REASON: " + found.reason, "DETAIL: " + found.detail,
             "NEXT: %s. Then run /implement %s." % (found.what_next, run.plan_path),
             "CAUSE: " + found.cause)))
@@ -690,7 +788,7 @@ def final_batch(run):
             status = review + "/status.md"
             below += ["[%s](%s)" % (status, status), ""] + ["- " + row for row in rows] + [""]
     lines += below[:-1] or ["None."]
-    removed = [value for row in run.log.rows if row.result == "ok" and row.step.endswith("-triage")
+    removed = [value for row in run.log.rows if row.step.endswith("-triage")
                for value in row.values("REMOVED")]
     lines += ["", "### Removed Test Cases", ""] + (["- " + value for value in removed] or ["None."])
     lines += ["", "### Human Tests", ""]
@@ -709,7 +807,8 @@ def final_batch(run):
     lines += ["", "### Agent Tests", "", "%d passed%s" % (
         len(agents), ": " + ", ".join(agents) if agents else ".")]
     suite = [row for row in run.log.rows if row.step in WHOLE_SUITE][-1]
-    lines += ["", "### Last Whole-Suite Run", "", "%s: %s" % (suite.step, suite.result)]
+    lines += ["", "### Last Whole-Suite Run", "", "%s: %s" % (
+        suite.step, "ok" if run.passed(suite.step) else suite.result)]
     lines += ["", "Nothing was pushed or merged."]
     return "\n".join(lines) + "\n"
 

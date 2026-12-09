@@ -80,19 +80,22 @@ Repeat these steps until `next` prints `STEP=stopped` or `STEP=done`:
 | `probe` | Run `mkdir -p <WORK_DIR>/logs && bash scripts/probe.sh <WORKTREE> <WORK_DIR> > <WORK_DIR>/logs/probe.out`. Record with `< <WORK_DIR>/logs/probe.out` in place of the heredoc. | `ok` on exit 0. `failed` on exit 1. On exit 2, `failed` with a heredoc that holds `REASON: <the ERROR line>`. |
 | `find-tests` | Take the two commands from the project guidance, such as `CLAUDE.md`. If the guidance lacks them, start a subagent on the smallest model. It reads only the README and the build files, such as `Makefile` or `package.json`, and returns the two commands. | `ok` with `SUITE: <command>` and `SUBSET: <command with a placeholder>`. Else `failed` with `REASON: no test command found`. |
 | `run-tests` | In `WORKTREE`, run each `TESTS` command. | `ok` when every command passes. Else `red` with one `FAILED: <test>` line per failing test, or `FAILED: <command>` when the output names no test. |
-| `unit`, `fixtures`, `tests` | Start a fresh agent on the session's default model. Its brief is [IMPLEMENTER.md](IMPLEMENTER.md), [FIXTURES.md](FIXTURES.md), or [TESTER.md](TESTER.md). | As "Agent Returns" states. |
+| `unit`, `fixtures`, `tests`, `triage` | Start a fresh agent on the session's default model. Its brief is [IMPLEMENTER.md](IMPLEMENTER.md), [FIXTURES.md](FIXTURES.md), [TESTER.md](TESTER.md), or [TRIAGE.md](TRIAGE.md). | As "Agent Returns" states. |
 | `interface` | Start an agent on the smallest model. Its brief is [INTERFACE.md](INTERFACE.md). | `done` |
 | `agent-test` | Start a fresh agent. Its brief is [AGENT-TEST.md](AGENT-TEST.md). | `ok` for `STATUS: done`, `mismatch` for `STATUS: mismatch`. |
 | `child` | Start `bash scripts/child.sh <WORKTREE> <WORK_DIR> <STEP> "<PROMPT>"` as a background command, and wait for it to exit. | `done`, whatever its exit code. |
 | `commit` | Run `python3 scripts/run.py commit <run-log> <STEP>` in place of `record`. | Nothing |
 
 An agent's prompt holds the absolute path of its brief in this skill's folder, which the agent MUST
-read first, and every line that `next` printed.
+read first, and every line that `next` printed. When `next` prints `TESTS` for a `unit`, `fixtures`,
+or `triage` step, the prompt also holds the output of your last run of those commands. If you lack
+that output, run the commands in `WORKTREE` first.
 
 ### Agent Returns
 
-An agent ends its final message with `STATUS`, `TESTS`, and `REASON` lines, and the fixtures agent
-adds a `FILES` line. Pipe these lines into `record` through the heredoc of step 3, with this result:
+An agent ends its final message with `STATUS`, `TESTS`, and `REASON` lines. The fixtures agent adds
+a `FILES` line. The triage agent returns no `TESTS` line, and adds `REMOVED` and `DEVIATION` lines.
+Pipe these lines into `record` through the heredoc of step 3, with this result:
 
 | Return | Result to record |
 | --- | --- |
@@ -100,6 +103,8 @@ adds a `FILES` line. Pipe these lines into `record` through the heredoc of step 
 | `STATUS: done` and a command in `TESTS` | Run the command in `WORKTREE`. `ok` when it passes, else `red`. |
 | `STATUS: blocked` | `blocked` |
 | `STATUS: needs-fixture` | `needs-fixture` |
+| Triage: a `DEVIATION` line at `Blocking` or `Major` | `deviation` |
+| Triage: any other `STATUS: done` | Run each `TESTS` command that `next` printed, in `WORKTREE`. `ok` when every command passes, or when `next` printed `RECORD` in place of `TESTS`. Else `red`, with one `FAILED` line per failing test. |
 
 ## The End
 
