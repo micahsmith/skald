@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Stands in for claude in the tests of probe.sh and child.sh. The FAKE_* variables set its behavior.
+# With --output-format stream-json it prints the events of a probe child, one JSON object per line.
+# With --output-format json it prints one result event.
+set -u
+
+work_dir=
+format=
+previous=
+for arg in "$@"; do
+  case $previous in
+    --add-dir) work_dir=$arg ;;
+    --output-format) format=$arg ;;
+  esac
+  previous=$arg
+done
+
+if [ -n "${FAKE_RECORD:-}" ]; then
+  { pwd -P; printf '%s\n' "$@"; } >> "$FAKE_RECORD"
+fi
+if [ -n "${FAKE_SLEEP:-}" ]; then
+  sleep "$FAKE_SLEEP"
+  [ -z "${FAKE_RECORD:-}" ] || : > "$FAKE_RECORD.done"
+fi
+
+token=$work_dir/logs/probe-token.txt
+if [ -z "${FAKE_NO_REPLY:-}" ] && [ -n "$work_dir" ] && [ -f "$token" ]; then
+  cp "$token" "$work_dir/logs/probe-reply.txt"
+fi
+
+denials=
+[ -z "${FAKE_DENIAL:-}" ] ||
+  denials="{\"tool_name\":\"$FAKE_DENIAL\",\"tool_use_id\":\"toolu_9\",\"tool_input\":{}}"
+result="{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Done.\",\"permission_denials\":[$denials]}"
+
+if [ "$format" = stream-json ]; then
+  skills=
+  old_ifs=$IFS
+  IFS=,
+  for name in ${FAKE_SKILLS:-code-skillset:deep-review,code-skillset:validate-review,code-skillset:fix-review}; do
+    skills="$skills${skills:+,}\"$name\""
+  done
+  IFS=$old_ifs
+  printf '%s\n' \
+    '{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup"}' \
+    '{"type":"system","subtype":"hook_response","hook_name":"SessionStart:startup","exit_code":0}' \
+    "{\"type\":\"system\",\"subtype\":\"init\",\"permissionMode\":\"default\",\"skills\":[$skills]}"
+  if [ -z "${FAKE_NO_SHELL:-}" ]; then
+    for command in 'git status' 'python3 --version'; do
+      printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"%s"}}]}}\n' "$command"
+    done
+  fi
+fi
+printf '%s\n' "$result"
+exit "${FAKE_EXIT:-0}"

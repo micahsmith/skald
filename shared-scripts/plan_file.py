@@ -7,7 +7,7 @@ import sys
 FENCE = re.compile(r"^\s*(```|~~~)")
 TITLE = re.compile(r"^# Plan: .*\S")
 HEADING = re.compile(r"^#{1,6}(\s|$)")
-TIER_HEADING = re.compile(r"^## Tier (\d+): .+$")
+TIER_HEADING = re.compile(r"^## Tier (\d+): (.+)$")
 ENTRY_HEADING = re.compile(r"^#### ([UFT])(\d+)\. .+$")
 TABLE_HEAD = re.compile(r"^\|\s*Tier\s*\|\s*Units\s*\|\s*$")
 TABLE_SEPARATOR = re.compile(r"^\|[\s|:]*-[\s|:-]*$")
@@ -34,12 +34,13 @@ FIELD_LINES = {
 
 class Source:
     """A file that the check reads. Its rank orders the problem lines by file, and its lines hold
-    None in place of each fenced line."""
+    None in place of each fenced line. Its raw lines keep the fenced lines."""
 
     def __init__(self, name, rank, text):
         self.name = name
         self.rank = rank
         self.lines = unfenced(text)
+        self.raw_lines = text.split("\n")[:len(self.lines)]
 
 
 class Problems:
@@ -105,11 +106,12 @@ class Entry:
 
 
 class Tier:
-    def __init__(self, position, number, line, source):
+    def __init__(self, position, number, line, source, title):
         self.position = position
         self.number = number
         self.line = line
         self.source = source
+        self.title = title
         self.subsections = []
         self.entries = []
 
@@ -230,7 +232,8 @@ def read_tiers(source, tiers):
             entry = None
         if is_section_end(line):
             match = TIER_HEADING.match(line)
-            tier = Tier(len(tiers) + 1, int(match.group(1)), number, source) if match else None
+            tier = (Tier(len(tiers) + 1, int(match.group(1)), number, source, match.group(2))
+                    if match else None)
             if tier:
                 tiers.append(tier)
             subsection = None
@@ -321,3 +324,65 @@ def read_tier_files(plan, problems):
                              "by its path from the index's folder" % (name, reason))
             files.append((source, int(match.group(1))))
     return files
+
+
+class Plan:
+    """A plan as load returns it. spec_value is the Spec value, and spec is its link target, or None
+    when the value is None. table holds (tier number, line text) for each tier table row."""
+
+    def __init__(self, path, title, goal, spec_value, start_branch, table, tiers):
+        self.path = path
+        self.title = title
+        self.goal = goal
+        self.spec_value = spec_value
+        self.spec = None if spec_value == "None" else LINK.match(spec_value).group(1)
+        self.start_branch = start_branch
+        self.table = table
+        self.tiers = tiers
+
+
+def load(path):
+    """Returns the Plan at path, for a plan on which check-plan.py exits 0. Each tier also gets
+    fixtures_none, which is True when its Fixtures section defines no entry. Each entry also gets
+    its text, the heading and body lines without trailing blank lines, and each test its Kind as
+    test_kind."""
+    plan = Source(path, 0, read_plan(path))
+    problems = Problems()
+    end = header_end(plan)
+    header = {label: clean(value) for label, (_, value) in read_header(plan, end).items()}
+    _, rows = read_table(plan, end, problems)
+    tiers = []
+    unread = Problems()
+    tier_files = read_tier_files(plan, unread)
+    if unread.found:
+        fail(unread.lines()[0])
+    for source, _ in tier_files:
+        read_tiers(source, tiers)
+    if not tier_files:
+        read_tiers(plan, tiers)
+    for tier in tiers:
+        fixtures = [sub for sub in tier.subsections if sub.name == "Fixtures"]
+        tier.fixtures_none = not any(
+            line.startswith("#### ") for sub in fixtures for line in sub.lines
+        )
+        for entry in tier.entries:
+            entry.text = entry_text(entry)
+            kind = entry.field("Kind")
+            entry.test_kind = clean(kind.value) if entry.kind == "T" and kind else None
+    title = plan.lines[0][len("# Plan: "):] if plan.lines and plan.lines[0] else ""
+    table = [(row.tier, plan.lines[row.line - 1]) for row in rows]
+    return Plan(path, clean(title), header.get("Goal", ""), header.get("Spec", "None"),
+                header.get("Start branch", ""), table, tiers)
+
+
+def entry_text(entry):
+    source = entry.source
+    end = entry.line
+    while end < len(source.lines) and not (
+        source.lines[end] is not None and HEADING.match(source.lines[end])
+    ):
+        end += 1
+    lines = source.raw_lines[entry.line - 1:end]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
