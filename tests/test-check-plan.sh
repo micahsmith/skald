@@ -5,6 +5,10 @@ export PYTHONDONTWRITEBYTECODE=1
 
 P=plan-2026-12-08.md
 S=spec-2026-12-08.md
+# The tier files that split_plan writes.
+t1=plan-2026-12-08-t1.md
+t2=plan-2026-12-08-t2.md
+t3=plan-2026-12-08-t3.md
 
 # The only place that names the script, so that a port of the script changes only this helper.
 check_plan() {
@@ -26,6 +30,23 @@ nospec_pair() {
     1
   ' "$S"
   rm "$S"
+}
+
+# Moves each tier section of P into its own tier file, under a title, and leaves P as the index:
+# the lines before ## Tier 1:, then a ## Tier Files section that links each tier file.
+split_plan() {
+  local n
+  for n in 1 2 3; do
+    {
+      printf '# Plan: Word stats, tier %s\n\n' "$n"
+      awk -v heading="## Tier $n:" '/^##? / { on = index($0, heading) == 1 } on' "$P"
+    } > "${P%.md}-t$n.md"
+  done
+  rewrite "$P" awk '/^## Tier 1:/ { exit } 1'
+  printf '## Tier Files\n\n' >> "$P"
+  for n in 1 2 3; do
+    printf -- '- [Tier %s](%s)\n' "$n" "${P%.md}-t$n.md" >> "$P"
+  done
 }
 
 # A python3 run with PYTHONPATH="$SANDBOX/py310" then sees Python 3.10.0.
@@ -657,4 +678,112 @@ test_plan_criteria_without_labels() {
   check_plan "$P"
   assert_status 1
   assert_one_line "$P:$(line_of "$P" '## Acceptance Criteria'): " label
+}
+
+test_split_plan_passes() {
+  base_pair
+  split_plan
+  check_plan "$P"
+  assert_status 0
+  assert_no_output
+}
+
+test_split_plan_without_spec_passes() {
+  nospec_pair
+  split_plan
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_duplicate_across_tier_files_names_the_second() {
+  base_pair
+  split_plan
+  rewrite "$t3" sed 's/^#### T5\./#### T2./'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t3:$(line_of "$t3" '#### T2.'): T2: "
+}
+
+test_tier_file_lines_count_from_its_own_start() {
+  base_pair
+  split_plan
+  set_field "$t2" T3 Kind manual
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t2:$(field_line "$t2" T3 Kind): T3: " manual
+}
+
+test_checks_span_tier_files() {
+  base_pair
+  split_plan
+  set_field "$t1" T1 Setup "F1 and F2."
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t1:$(field_line "$t1" T1 Setup): T1: " F2
+}
+
+test_missing_tier_file_is_reported() {
+  base_pair
+  split_plan
+  rm "$t2"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" "($t2)"): " "$t2"
+}
+
+test_tier_file_heading_disagrees_with_its_name() {
+  base_pair
+  split_plan
+  rewrite "$t2" sed 's/^## Tier 2:/## Tier 3:/'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t2:$(line_of "$t2" '## Tier 3:'): Tier 2: " 3
+}
+
+test_tier_file_with_two_tiers_is_reported() {
+  base_pair
+  split_plan
+  { echo; awk '/^## Tier 3:/ { on = 1 } on' "$t3"; } >> "$t2"
+  rm "$t3"
+  rewrite "$P" awk -v link="($t3)" 'index($0, link) == 0'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t2:1: "
+}
+
+test_tier_file_name_disagrees_with_its_position() {
+  local t4=plan-2026-12-08-t4.md
+  base_pair
+  split_plan
+  mv "$t3" "$t4"
+  rewrite "$P" sed "s/($t3)/($t4)/"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$t4:$(line_of "$t4" '## Tier 3:'): Tier 3: " 4
+}
+
+test_index_tier_section_is_reported() {
+  base_pair
+  split_plan
+  printf '\n## Tier 4: Extra\n' >> "$P"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '## Tier 4:'): " "tier file"
+}
+
+test_lines_sort_by_file_then_line() {
+  base_pair
+  split_plan
+  set_field "$t3" T5 Kind manual
+  set_field "$t3" T4 Kind manual
+  set_field "$t1" T1 Kind manual
+  set_field "$t3" T6 Cites U5
+  check_plan "$P"
+  assert_status 1
+  assert_line_count 4
+  assert_nth_line 1 "$t1:$(field_line "$t1" T1 Kind): T1: "
+  assert_nth_line 2 "$t3:$(field_line "$t3" T4 Kind): T4: "
+  assert_nth_line 3 "$t3:$(field_line "$t3" T5 Kind): T5: "
+  assert_nth_line 4 "$S:$(line_of "$S" '- **AC-6.**'): AC-6: "
 }

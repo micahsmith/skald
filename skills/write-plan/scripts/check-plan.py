@@ -3,6 +3,8 @@
 
 Usage: check-plan.py <plan>
 
+For a split plan, <plan> is the index, which links each tier file.
+
 Prints one line per problem on stdout, as <file>:<line>: <message>. A message about a unit,
 fixture, test, criterion, or tier starts with its ID and a colon. Exit codes: 0 no problem, 1 at
 least one problem, 2 the script cannot run, with the cause on stderr.
@@ -30,6 +32,8 @@ TABLE_HEAD = re.compile(r"^\|\s*Tier\s*\|\s*Units\s*\|\s*$")
 TABLE_SEPARATOR = re.compile(r"^\|[\s|:]*-[\s|:-]*$")
 WHOLE_NUMBER = re.compile(r"^[0-9]+$")
 LINK = re.compile(r"^\[[^\]]*\]\(([^()\s]+)\)$")
+LINK_TARGET = re.compile(r"\[[^\]]*\]\(([^()\s]+)\)")
+TIER_FILE = re.compile(r"^plan-\d{4}-\d{2}-\d{2}-t(\d+)\.md$")
 CRITERION = re.compile(r"^- \*\*(AC-\d+)\.\*\*")
 CRITERIA_HEADING = re.compile(r"^## (?:[\d.]+\s+)?Acceptance Criteria\s*$")
 UNIT_ID = re.compile(r"\bU\d+\b")
@@ -95,11 +99,12 @@ class Field:
 
 
 class Entry:
-    def __init__(self, kind, ident, line, tier):
+    def __init__(self, kind, ident, line, tier, source):
         self.kind = kind
         self.ident = ident
         self.line = line
         self.tier = tier
+        self.source = source
         self.fields = {}
         self.open_field = None
 
@@ -122,10 +127,11 @@ class Entry:
 
 
 class Tier:
-    def __init__(self, position, number, line):
+    def __init__(self, position, number, line, source):
         self.position = position
         self.number = number
         self.line = line
+        self.source = source
         self.subsections = []
         self.entries = []
 
@@ -264,7 +270,7 @@ def read_tiers(source, tiers):
             entry = None
         if is_section_end(line):
             match = TIER_HEADING.match(line)
-            tier = Tier(len(tiers) + 1, int(match.group(1)), number) if match else None
+            tier = Tier(len(tiers) + 1, int(match.group(1)), number, source) if match else None
             if tier:
                 tiers.append(tier)
             subsection = None
@@ -279,7 +285,8 @@ def read_tiers(source, tiers):
             subsection.lines.append(line)
         match = ENTRY_HEADING.match(line)
         if match:
-            entry = Entry(match.group(1), match.group(1) + match.group(2), number, tier.position)
+            entry = Entry(match.group(1), match.group(1) + match.group(2), number, tier.position,
+                          source)
             tier.entries.append(entry)
         elif entry:
             entry.add_body_line(number, line)
@@ -310,7 +317,8 @@ def check_table(plan, head, rows, tiers, problems):
                          % position, unit)
 
 
-def check_tier(source, tier, problems):
+def check_tier(tier, problems):
+    source = tier.source
     if tier.number != tier.position:
         problems.add(source, tier.line, "the heading numbers this tier %d, but it is tier %d in "
                      "order" % (tier.number, tier.position), tier.ident)
@@ -338,7 +346,7 @@ def check_tier(source, tier, problems):
                          "None. when the tier defines no fixture", tier.ident)
 
 
-def check_entries(source, tiers, problems):
+def check_entries(tiers, problems):
     entries = [entry for tier in tiers for entry in tier.entries]
     first = {}
     for entry in entries:
@@ -350,21 +358,22 @@ def check_entries(source, tiers, problems):
                 first_use[fixture] = min(first_use.get(fixture, entry.tier), entry.tier)
     for entry in entries:
         if first[entry.ident] is not entry:
-            problems.add(source, entry.line, "the ID is already defined in tier %d. Give this "
-                         "entry an unused ID" % first[entry.ident].tier, entry.ident)
+            problems.add(entry.source, entry.line, "the ID is already defined in tier %d. Give "
+                         "this entry an unused ID" % first[entry.ident].tier, entry.ident)
         for name in FIELD_NAMES[entry.kind]:
             if not entry.field(name):
-                problems.add(source, entry.line, "the %s has no %s field, or the field is empty"
-                             % (NOUNS[entry.kind], name), entry.ident)
+                problems.add(entry.source, entry.line, "the %s has no %s field, or the field is "
+                             "empty" % (NOUNS[entry.kind], name), entry.ident)
         if entry.kind == "U":
-            check_unit(source, entry, first, problems)
+            check_unit(entry, first, problems)
         elif entry.kind == "T":
-            check_test(source, entry, first, problems)
+            check_test(entry, first, problems)
         else:
-            check_fixture(source, entry, first_use, problems)
+            check_fixture(entry, first_use, problems)
 
 
-def check_unit(source, unit, first, problems):
+def check_unit(unit, first, problems):
+    source = unit.source
     depends = unit.field("Depends on")
     for ident in ids_in(UNIT_ID, depends):
         if ident not in first:
@@ -376,7 +385,8 @@ def check_unit(source, unit, first, problems):
                          % (ident, first[ident].tier, unit.tier), unit.ident)
 
 
-def check_test(source, test, first, problems):
+def check_test(test, first, problems):
+    source = test.source
     kind = test.field("Kind")
     value = clean(kind.value) if kind else None
     if kind and value not in KINDS:
@@ -409,7 +419,8 @@ def check_test(source, test, first, problems):
                          "it" % (ident, first[ident].tier, test.tier), test.ident)
 
 
-def check_fixture(source, fixture, first_use, problems):
+def check_fixture(fixture, first_use, problems):
+    source = fixture.source
     use = first_use.get(fixture.ident)
     if use is None:
         problems.add(source, fixture.line, "no test's Setup names the fixture. Name it in a Setup, "
@@ -458,7 +469,19 @@ def read_criteria(source, start=0, end=None):
     return criteria
 
 
-def criteria_source(plan, spec, problems):
+def read_spec(plan, spec, rank, problems):
+    """Returns the Source of the spec that the Spec value links, or None after a problem says why it
+    cannot be read."""
+    line, value = spec
+    name = linked_name(plan, LINK.match(value).group(1))
+    source, reason = read_linked(name, rank)
+    if source is None:
+        problems.add(plan, line, "cannot read the spec %s: %s. Link the spec by its path from the "
+                     "plan's folder" % (name, reason))
+    return source
+
+
+def criteria_source(plan, spec, rank, problems):
     """Returns the Source that holds the criteria, and the criteria. The criteria are empty when
     the source cannot be read or holds no criterion, and a problem says why."""
     line, value = spec
@@ -476,11 +499,8 @@ def criteria_source(plan, spec, problems):
     if heading is not None:
         problems.add(plan, heading, "the plan links a spec, so it must not hold an Acceptance "
                      "Criteria section. Coverage uses the criteria of the spec")
-    name = linked_name(plan, LINK.match(value).group(1))
-    source, reason = read_linked(name, 1)
+    source = read_spec(plan, spec, rank, problems)
     if source is None:
-        problems.add(plan, line, "cannot read the spec %s: %s. Link the spec by its path from the "
-                     "plan's folder" % (name, reason))
         return None, {}
     criteria = read_criteria(source)
     if not criteria:
@@ -489,8 +509,8 @@ def criteria_source(plan, spec, problems):
     return source, criteria
 
 
-def check_criteria(plan, spec, tiers, problems):
-    source, criteria = criteria_source(plan, spec, problems)
+def check_criteria(plan, spec, rank, tiers, problems):
+    source, criteria = criteria_source(plan, spec, rank, problems)
     if not criteria:
         return
     where = "the plan's Acceptance Criteria section" if source is plan else "the spec"
@@ -503,26 +523,77 @@ def check_criteria(plan, spec, tiers, problems):
             for ident in ids_in(CRITERION_ID, cites):
                 cited.add(ident)
                 if ident not in criteria:
-                    problems.add(plan, cites.line, "the test cites %s, which %s does not define"
-                                 % (ident, where), test.ident)
+                    problems.add(test.source, cites.line, "the test cites %s, which %s does "
+                                 "not define" % (ident, where), test.ident)
     for ident, line in criteria.items():
         if ident not in cited:
             problems.add(source, line, "no test cites the criterion. Cite it in a test's Cites "
                          "field", ident)
 
 
+def read_tier_files(plan, problems):
+    """Returns (Source, number in the file name) for each tier file that the plan links, in link
+    order, each once. The Source is None for a file that cannot be read, after a problem says
+    why."""
+    files = []
+    seen = set()
+    for number, line in numbered(plan):
+        for target in LINK_TARGET.findall(line):
+            match = TIER_FILE.match(os.path.basename(target))
+            name = linked_name(plan, target)
+            if not match or name in seen:
+                continue
+            seen.add(name)
+            source, reason = read_linked(name, len(files) + 1)
+            if source is None:
+                problems.add(plan, number, "cannot read the tier file %s: %s. Link each tier file "
+                             "by its path from the index's folder" % (name, reason))
+            files.append((source, int(match.group(1))))
+    return files
+
+
+def read_tier_file(source, file_number, tiers, problems):
+    """Appends the tier sections of a tier file to tiers, and checks that the file holds one tier,
+    whose position matches the number in the file name."""
+    start = len(tiers)
+    read_tiers(source, tiers)
+    held = tiers[start:]
+    if len(held) != 1:
+        problems.add(source, 1, "the tier file holds %d tier sections, but a tier file holds "
+                     "exactly one" % len(held))
+    elif held[0].position != file_number:
+        problems.add(source, held[0].line, "the file name numbers this tier %d, but it is tier "
+                     "%d in order. Name the file after its tier" % (file_number, held[0].position),
+                     held[0].ident)
+
+
 def check(plan):
     problems = Problems()
     head, rows, spec = check_header(plan, problems)
+    tier_files = read_tier_files(plan, problems)
+    spec_rank = len(tier_files) + 1
+    # Every other check spans all tiers, so a missing tier would make them report false problems.
+    if any(source is None for source, _ in tier_files):
+        if spec and spec[1] != "None":
+            read_spec(plan, spec, spec_rank, problems)
+        return problems.lines()
     tiers = []
-    read_tiers(plan, tiers)
+    if tier_files:
+        for number, line in numbered(plan):
+            if TIER_HEADING.match(line):
+                problems.add(plan, number, "the index of a split plan holds a tier section. "
+                             "Move it into a tier file of its own")
+        for source, file_number in tier_files:
+            read_tier_file(source, file_number, tiers, problems)
+    else:
+        read_tiers(plan, tiers)
     if head is not None:
         check_table(plan, head, rows, tiers, problems)
     for tier in tiers:
-        check_tier(plan, tier, problems)
-    check_entries(plan, tiers, problems)
+        check_tier(tier, problems)
+    check_entries(tiers, problems)
     if spec:
-        check_criteria(plan, spec, tiers, problems)
+        check_criteria(plan, spec, spec_rank, tiers, problems)
     return problems.lines()
 
 
