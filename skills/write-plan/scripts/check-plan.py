@@ -29,7 +29,9 @@ ENTRY_HEADING = re.compile(r"^#### ([UFT])(\d+)\. .+$")
 TABLE_HEAD = re.compile(r"^\|\s*Tier\s*\|\s*Units\s*\|\s*$")
 TABLE_SEPARATOR = re.compile(r"^\|[\s|:]*-[\s|:-]*$")
 WHOLE_NUMBER = re.compile(r"^[0-9]+$")
-LINK = re.compile(r"^\[[^\]]*\]\([^()\s]+\)$")
+LINK = re.compile(r"^\[[^\]]*\]\(([^()\s]+)\)$")
+CRITERION = re.compile(r"^- \*\*(AC-\d+)\.\*\*")
+CRITERIA_HEADING = re.compile(r"^## (?:[\d.]+\s+)?Acceptance Criteria\s*$")
 UNIT_ID = re.compile(r"\bU\d+\b")
 FIXTURE_ID = re.compile(r"\bF\d+\b")
 CRITERION_ID = re.compile(r"\bAC-\d+\b")
@@ -198,8 +200,9 @@ def header_end(plan):
 
 
 def check_header(plan, problems):
-    """Checks the title and the header lines. Returns the line of the tier table's first line and
-    the table's rows. The line is None when the header has no tier table."""
+    """Checks the title and the header lines. Returns the line of the tier table's first line, the
+    table's rows, and the Spec. The line is None when the header has no tier table. The Spec is
+    (line, value), with the value cleaned, or None when the Spec line is missing or malformed."""
     if not plan.lines or plan.lines[0] is None or not TITLE.match(plan.lines[0]):
         problems.add(plan, 1, 'line 1 must be the title "# Plan: <feature>"')
     end = header_end(plan)
@@ -213,12 +216,16 @@ def check_header(plan, problems):
             problems.add(plan, 1, "the header has no %s line, which starts with %s" % (label, marker))
     if "Goal" in found and not found["Goal"][1].strip():
         problems.add(plan, found["Goal"][0], "the Goal is empty. Write one sentence after **Goal.**")
+    spec = None
     if "Spec" in found:
         value = clean(found["Spec"][1])
-        if value != "None" and not LINK.match(value):
+        if value == "None" or LINK.match(value):
+            spec = (found["Spec"][0], value)
+        else:
             problems.add(plan, found["Spec"][0],
                          "the Spec value must be None or one link, [<text>](<path of the spec>)")
-    return read_table(plan, end, problems)
+    head, rows = read_table(plan, end, problems)
+    return head, rows, spec
 
 
 def read_table(plan, end, problems):
@@ -413,9 +420,100 @@ def check_fixture(source, fixture, first_use, problems):
                      fixture.ident)
 
 
+def linked_name(plan, target):
+    return os.path.normpath(os.path.join(os.path.dirname(plan.name), target))
+
+
+def read_linked(name, rank):
+    """Returns the Source of a file that a link names, or None and the reason it cannot be read."""
+    try:
+        with open(name, encoding="utf-8") as handle:
+            return Source(name, rank, handle.read()), None
+    except UnicodeDecodeError:
+        return None, "it is not UTF-8 text"
+    except OSError as err:
+        return None, err.strerror or str(err)
+
+
+def criteria_section(plan):
+    """Returns the line of the plan's Acceptance Criteria heading and the index where the section
+    ends, or (None, None) when the plan has no such section."""
+    for number, line in numbered(plan):
+        if CRITERIA_HEADING.match(line):
+            for later, text in numbered(plan, number):
+                if is_section_end(text):
+                    return number, later - 1
+            return number, len(plan.lines)
+    return None, None
+
+
+def read_criteria(source, start=0, end=None):
+    """Maps each criterion ID from index start up to index end to the line of its first
+    definition."""
+    criteria = {}
+    for number, line in numbered(source, start, end):
+        match = CRITERION.match(line)
+        if match:
+            criteria.setdefault(match.group(1), number)
+    return criteria
+
+
+def criteria_source(plan, spec, problems):
+    """Returns the Source that holds the criteria, and the criteria. The criteria are empty when
+    the source cannot be read or holds no criterion, and a problem says why."""
+    line, value = spec
+    heading, end = criteria_section(plan)
+    if value == "None":
+        if heading is None:
+            problems.add(plan, line, "the Spec is None, so the plan needs an ## Acceptance Criteria "
+                         "section after the header, with its own criteria")
+            return None, {}
+        criteria = read_criteria(plan, heading, end)
+        if not criteria:
+            problems.add(plan, heading, "the Acceptance Criteria section holds no criterion. Give "
+                         "each criterion a label, in the shape - **AC-1.** <statement>")
+        return plan, criteria
+    if heading is not None:
+        problems.add(plan, heading, "the plan links a spec, so it must not hold an Acceptance "
+                     "Criteria section. Coverage uses the criteria of the spec")
+    name = linked_name(plan, LINK.match(value).group(1))
+    source, reason = read_linked(name, 1)
+    if source is None:
+        problems.add(plan, line, "cannot read the spec %s: %s. Link the spec by its path from the "
+                     "plan's folder" % (name, reason))
+        return None, {}
+    criteria = read_criteria(source)
+    if not criteria:
+        problems.add(source, 1, "the spec holds no criterion. Give each criterion a label, in the "
+                     "shape - **AC-1.** <statement>")
+    return source, criteria
+
+
+def check_criteria(plan, spec, tiers, problems):
+    source, criteria = criteria_source(plan, spec, problems)
+    if not criteria:
+        return
+    where = "the plan's Acceptance Criteria section" if source is plan else "the spec"
+    cited = set()
+    for tier in tiers:
+        for test in tier.entries:
+            if test.kind != "T":
+                continue
+            cites = test.field("Cites")
+            for ident in ids_in(CRITERION_ID, cites):
+                cited.add(ident)
+                if ident not in criteria:
+                    problems.add(plan, cites.line, "the test cites %s, which %s does not define"
+                                 % (ident, where), test.ident)
+    for ident, line in criteria.items():
+        if ident not in cited:
+            problems.add(source, line, "no test cites the criterion. Cite it in a test's Cites "
+                         "field", ident)
+
+
 def check(plan):
     problems = Problems()
-    head, rows = check_header(plan, problems)
+    head, rows, spec = check_header(plan, problems)
     tiers = []
     read_tiers(plan, tiers)
     if head is not None:
@@ -423,6 +521,8 @@ def check(plan):
     for tier in tiers:
         check_tier(plan, tier, problems)
     check_entries(plan, tiers, problems)
+    if spec:
+        check_criteria(plan, spec, tiers, problems)
     return problems.lines()
 
 

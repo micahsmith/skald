@@ -15,6 +15,19 @@ base_pair() {
   cp "$REPO/tests/fixtures/check-plan/$P" "$REPO/tests/fixtures/check-plan/$S" "$SANDBOX/"
 }
 
+# Leaves a plan whose Spec is None and whose own Acceptance Criteria section holds the six criteria
+# of the spec, which it deletes.
+nospec_pair() {
+  base_pair
+  rewrite "$P" awk '
+    FNR == NR { if (/^- \*\*AC-[0-9]+\.\*\*/) criteria = criteria $0 "\n"; next }
+    /^\*\*Spec\.\*\*/ { $0 = "**Spec.** None" }
+    /^## Tier 1:/ { printf "## Acceptance Criteria\n\n%s\n", criteria }
+    1
+  ' "$S"
+  rm "$S"
+}
+
 # A python3 run with PYTHONPATH="$SANDBOX/py310" then sees Python 3.10.0.
 old_python() {
   mkdir -p "$SANDBOX/py310"
@@ -105,6 +118,13 @@ assert_has_line() {
 
 assert_one_line() {
   assert_line_count 1
+  assert_has_line "$@"
+}
+
+# Checks line $1 of stdout as assert_has_line checks a line.
+assert_nth_line() {
+  local stdout=$(printf '%s\n' "$stdout" | sed -n "$1p")
+  shift
   assert_has_line "$@"
 }
 
@@ -515,4 +535,126 @@ test_unused_fixture_is_reported() {
   check_plan "$P"
   assert_status 1
   assert_one_line "$P:$(line_of "$P" '#### F3.'): F3: "
+}
+
+test_uncited_criterion_is_reported() {
+  base_pair
+  set_field "$P" T6 Cites U5
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$S:$(line_of "$S" '- **AC-6.**'): AC-6: "
+}
+
+test_criterion_past_the_last_is_reported() {
+  local n cites=AC-1
+  base_pair
+  rewrite "$S" awk '
+    { print }
+    index($0, "- **AC-6.** ") == 1 { for (n = 7; n <= 39; n++) print "- **AC-" n ".** x" }
+  '
+  for n in $(seq 7 40); do cites="$cites, AC-$n"; done
+  set_field "$P" T1 Cites "$cites, U1"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T1 Cites): T1: " AC-40
+}
+
+test_unlabeled_spec_gets_one_line() {
+  base_pair
+  rewrite "$S" sed 's/^- \*\*AC-[0-9]*\.\*\* /- /'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$S:1: " label
+}
+
+test_spec_criteria_need_no_section() {
+  base_pair
+  rewrite "$S" sed 's/^## 6\. Acceptance Criteria$/## 6. Checks/'
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_spec_criteria_count_anywhere() {
+  base_pair
+  rewrite "$S" awk '{ print } /^## 4\. / { print "- **AC-7.** Stray." }'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$S:$(line_of "$S" '- **AC-7.**'): AC-7: "
+}
+
+test_fenced_criterion_is_ignored() {
+  base_pair
+  rewrite "$S" awk '
+    { print }
+    index($0, "- **AC-6.** ") == 1 { print ""; print "```"; print "- **AC-9.** Copy."; print "```" }
+  '
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_spec_link_resolves_from_the_plan_folder() {
+  base_pair
+  mkdir plans specs
+  mv "$P" plans/
+  mv "$S" specs/
+  rewrite "plans/$P" sed "s|^\*\*Spec\.\*\*.*|**Spec.** [spec](../specs/$S)|"
+  set_field "plans/$P" T6 Cites U5
+  check_plan "plans/$P"
+  assert_status 1
+  assert_one_line "specs/$S:$(line_of "specs/$S" '- **AC-6.**'): AC-6: "
+}
+
+test_missing_linked_spec_is_reported() {
+  base_pair
+  rewrite "$P" sed 's/^\*\*Spec\.\*\*.*/**Spec.** [missing.md](missing.md)/'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '**Spec.**'): " missing.md
+}
+
+test_spec_link_with_plan_criteria_is_reported() {
+  base_pair
+  rewrite "$P" awk '
+    /^## Tier 1:/ { print "## Acceptance Criteria"; print ""; print "- **AC-7.** Extra."; print "" }
+    1
+  '
+  set_field "$P" T6 Cites U5
+  check_plan "$P"
+  assert_status 1
+  assert_line_count 2
+  assert_nth_line 1 "$P:$(line_of "$P" '## Acceptance Criteria'): " "Acceptance Criteria"
+  assert_nth_line 2 "$S:$(line_of "$S" '- **AC-6.**'): AC-6: "
+}
+
+test_plan_without_spec_passes() {
+  nospec_pair
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_plan_without_spec_uses_its_own_criteria() {
+  nospec_pair
+  set_field "$P" T6 Cites U5
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '- **AC-6.**'): AC-6: "
+}
+
+test_plan_without_spec_or_criteria() {
+  nospec_pair
+  rewrite "$P" awk '/^## Acceptance Criteria$/ { skip = 1 } /^## Tier 1:/ { skip = 0 } !skip'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '**Spec.**'): " "Acceptance Criteria"
+}
+
+test_plan_criteria_without_labels() {
+  nospec_pair
+  rewrite "$P" sed 's/^- \*\*AC-[0-9]*\.\*\* /- /'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '## Acceptance Criteria'): " label
 }

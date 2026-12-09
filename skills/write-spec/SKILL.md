@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 Create a spec file that records key information: **what** will be built, **why** it is being built,
 and any architectural decisions that constrain implementation. The spec SHOULD be stable and
-readable. Do NOT include file paths, code, task sequencing, or implementation details, because these
+readable. Do not include file paths, code, task sequencing, or implementation details, because these
 items are prone to rot.
 
 Default behavior is to synthesize the spec from the current conversation and exploration of the
@@ -15,12 +15,12 @@ codebase. Interview the user to fill in gaps. If there is little to no context, 
 ## Process
 
 1. **Explore.** Read relevant code, documentation, and recent commits. Read enough to understand the
-   scope and implications of technical decisions and to avoid specifying existing behavior. Do NOT
+   scope and implications of technical decisions and to avoid specifying existing behavior. Do not
    run an exhaustive exploration.
 2. **Draft.** Write a draft of each section (see "Template").
 3. **Interview & Iterate.** Examine the draft and identify missing information or weak points. If a
    required section is missing or anemic, interview the user. Ask one question at a time. Be
-   comprehensive: fill every gap that would change the spec. Do NOT ask a long series of questions
+   comprehensive: fill every gap that would change the spec. Do not ask a long series of questions
    about minor details.
 4. **Write.** Create the spec file (see "Output").
 5. **Review.** Review the file and fix any remaining issues inline (see "Self-Review").
@@ -38,11 +38,12 @@ codebase. Interview the user to fill in gaps. If there is little to no context, 
    requirements include performance, security, accessibility, reliability, and similar). You MAY
    frame requirements as user stories or as a list of system behaviors/properties.
 5. **Technical Decisions.** Description of high-level decisions and contracts. This section MAY
-   include component boundaries, data flow, and schema shapes. Do NOT include file path references
+   include component boundaries, data flow, and schema shapes. Do not include file path references
    or code snippets (unless strictly constrained to spelling out schema shapes).
 6. **Acceptance Criteria.** Every criterion MUST be observable and binary. Write each criterion as a
    plain testable statement. You MAY use Given/When/Then only when that structure adds clarity. Each
-   criterion MUST reference the requirement it validates.
+   criterion MUST reference the requirement it validates. Each criterion MUST carry an `AC-<n>`
+   label, numbered from 1, in the shape `- **AC-<n>.** <statement> (<requirement>)`.
 7. **Open Questions & Risks.** A statement of known unknowns or deferred decisions and possible
    risks.
 
@@ -59,7 +60,7 @@ Resolve the base directory for the spec as follows:
 3. **Fallback.** Otherwise, use the repository root, or the current working directory if not in a
    repository.
 
-Use `mktemp` or a system temp directory ONLY inside a script bundled with this skill.
+Use `mktemp` or a system temp directory only inside a script bundled with this skill.
 
 ### Filename
 
@@ -71,7 +72,7 @@ output of `date +%F`.
 
 The default SHOULD be a single file. If the spec grows very large (>1500 lines), extract
 self-contained appendices (contract details, schemas, or acceptance criteria) into sibling files
-that the primary spec references. Use `spec-<date>-<content>.md`. Do NOT pre-split into per-task
+that the primary spec references. Use `spec-<date>-<content>.md`. Do not pre-split into per-task
 files.
 
 ## Self-Review
