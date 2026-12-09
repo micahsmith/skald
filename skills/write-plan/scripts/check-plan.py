@@ -23,6 +23,7 @@ import re
 USAGE = "Usage: check-plan.py <plan>"
 FENCE = re.compile(r"^\s*(```|~~~)")
 TITLE = re.compile(r"^# Plan: .*\S")
+HEADING = re.compile(r"^#{1,6}(\s|$)")
 TIER_HEADING = re.compile(r"^## Tier (\d+): .+$")
 ENTRY_HEADING = re.compile(r"^#### ([UFT])(\d+)\. .+$")
 TABLE_HEAD = re.compile(r"^\|\s*Tier\s*\|\s*Units\s*\|\s*$")
@@ -30,8 +31,21 @@ TABLE_SEPARATOR = re.compile(r"^\|[\s|:]*-[\s|:-]*$")
 WHOLE_NUMBER = re.compile(r"^[0-9]+$")
 LINK = re.compile(r"^\[[^\]]*\]\([^()\s]+\)$")
 UNIT_ID = re.compile(r"\bU\d+\b")
+FIXTURE_ID = re.compile(r"\bF\d+\b")
+CRITERION_ID = re.compile(r"\bAC-\d+\b")
 HEADER_LABELS = (("Goal", "**Goal.**"), ("Spec", "**Spec.**"), ("Start branch", "**Start branch:**"))
 SUBSECTIONS = ("Units", "Fixtures", "Tests")
+KINDS = ("automated", "agent", "human")
+NOUNS = {"U": "unit", "F": "fixture", "T": "test"}
+FIELD_NAMES = {
+    "U": ("Depends on", "What to build", "Interfaces"),
+    "F": ("Sets up", "Inputs", "Returns"),
+    "T": ("Cites", "Kind", "Setup", "Action", "Expected"),
+}
+FIELD_LINES = {
+    kind: re.compile(r"^- \*\*(%s)\.\*\*(.*)$" % "|".join(re.escape(name) for name in names))
+    for kind, names in FIELD_NAMES.items()
+}
 
 
 class Source:
@@ -72,11 +86,37 @@ class Subsection:
         self.lines = []
 
 
+class Field:
+    def __init__(self, line, value):
+        self.line = line
+        self.value = value
+
+
 class Entry:
-    def __init__(self, kind, ident, line):
+    def __init__(self, kind, ident, line, tier):
         self.kind = kind
         self.ident = ident
         self.line = line
+        self.tier = tier
+        self.fields = {}
+        self.open_field = None
+
+    def add_body_line(self, number, line):
+        """Reads one line of the entry's body. The first line of a field name wins, and indented
+        lines continue the field above them until a blank line."""
+        match = FIELD_LINES[self.kind].match(line)
+        if match:
+            self.open_field = Field(number, match.group(2))
+            self.fields.setdefault(match.group(1), self.open_field)
+        elif self.open_field and line[:1].isspace() and line.strip():
+            self.open_field.value += " " + line.strip()
+        else:
+            self.open_field = None
+
+    def field(self, name):
+        """Returns the field, or None when it is missing or empty."""
+        found = self.fields.get(name)
+        return found if found and found.value.strip() else None
 
 
 class Tier:
@@ -108,6 +148,11 @@ def read_plan(path):
     except OSError as err:
         fail("cannot read the plan %s: %s. Pass the path of a plan file that exists."
              % (path, err.strerror or err))
+
+
+def ids_in(pattern, field):
+    """Returns the IDs that the field names, each once, in order. A missing field names none."""
+    return list(dict.fromkeys(pattern.findall(field.value))) if field else []
 
 
 def unfenced(text):
@@ -206,7 +251,10 @@ def read_tiers(source, tiers):
     """Appends each tier section of source to tiers. Positions continue from the tiers given."""
     tier = None
     subsection = None
+    entry = None
     for number, line in numbered(source):
+        if HEADING.match(line):
+            entry = None
         if is_section_end(line):
             match = TIER_HEADING.match(line)
             tier = Tier(len(tiers) + 1, int(match.group(1)), number) if match else None
@@ -224,7 +272,10 @@ def read_tiers(source, tiers):
             subsection.lines.append(line)
         match = ENTRY_HEADING.match(line)
         if match:
-            tier.entries.append(Entry(match.group(1), match.group(1) + match.group(2), number))
+            entry = Entry(match.group(1), match.group(1) + match.group(2), number, tier.position)
+            tier.entries.append(entry)
+        elif entry:
+            entry.add_body_line(number, line)
 
 
 def check_table(plan, head, rows, tiers, problems):
@@ -280,6 +331,88 @@ def check_tier(source, tier, problems):
                          "None. when the tier defines no fixture", tier.ident)
 
 
+def check_entries(source, tiers, problems):
+    entries = [entry for tier in tiers for entry in tier.entries]
+    first = {}
+    for entry in entries:
+        first.setdefault(entry.ident, entry)
+    first_use = {}
+    for entry in entries:
+        if entry.kind == "T":
+            for fixture in ids_in(FIXTURE_ID, entry.field("Setup")):
+                first_use[fixture] = min(first_use.get(fixture, entry.tier), entry.tier)
+    for entry in entries:
+        if first[entry.ident] is not entry:
+            problems.add(source, entry.line, "the ID is already defined in tier %d. Give this "
+                         "entry an unused ID" % first[entry.ident].tier, entry.ident)
+        for name in FIELD_NAMES[entry.kind]:
+            if not entry.field(name):
+                problems.add(source, entry.line, "the %s has no %s field, or the field is empty"
+                             % (NOUNS[entry.kind], name), entry.ident)
+        if entry.kind == "U":
+            check_unit(source, entry, first, problems)
+        elif entry.kind == "T":
+            check_test(source, entry, first, problems)
+        else:
+            check_fixture(source, entry, first_use, problems)
+
+
+def check_unit(source, unit, first, problems):
+    depends = unit.field("Depends on")
+    for ident in ids_in(UNIT_ID, depends):
+        if ident not in first:
+            problems.add(source, depends.line, "the unit depends on %s, which no entry defines"
+                         % ident, unit.ident)
+        elif first[ident].tier >= unit.tier:
+            problems.add(source, depends.line, "the unit depends on %s, which sits in tier %d. Its "
+                         "dependencies must sit in tiers before tier %d"
+                         % (ident, first[ident].tier, unit.tier), unit.ident)
+
+
+def check_test(source, test, first, problems):
+    kind = test.field("Kind")
+    value = clean(kind.value) if kind else None
+    if kind and value not in KINDS:
+        problems.add(source, kind.line, 'Kind "%s" is not one of automated, agent, human' % value,
+                     test.ident)
+    cites = test.field("Cites")
+    units = ids_in(UNIT_ID, cites)
+    if cites and not units and not CRITERION_ID.search(cites.value):
+        problems.add(source, cites.line, "the Cites field names no criterion, such as AC-1, and no "
+                     "unit, such as U1", test.ident)
+    for ident in units:
+        if ident not in first:
+            problems.add(source, cites.line, "the test cites %s, which no entry defines" % ident,
+                         test.ident)
+    cited = [first[ident] for ident in units if ident in first]
+    if cited:
+        latest = max(cited, key=lambda unit: unit.tier)
+        if latest.tier != test.tier:
+            problems.add(source, test.line, "the test sits in tier %d, but it belongs in tier %d, "
+                         "the tier of %s, the latest unit it cites"
+                         % (test.tier, latest.tier, latest.ident), test.ident)
+    setup = test.field("Setup")
+    for ident in ids_in(FIXTURE_ID, setup):
+        if ident not in first:
+            problems.add(source, setup.line, "the Setup names %s, which no entry defines" % ident,
+                         test.ident)
+        elif first[ident].tier > test.tier:
+            problems.add(source, setup.line, "the Setup names %s, which tier %d defines, but the "
+                         "test sits in tier %d. Define a fixture in the first tier whose tests use "
+                         "it" % (ident, first[ident].tier, test.tier), test.ident)
+
+
+def check_fixture(source, fixture, first_use, problems):
+    use = first_use.get(fixture.ident)
+    if use is None:
+        problems.add(source, fixture.line, "no test's Setup names the fixture. Name it in a Setup, "
+                     "or delete it", fixture.ident)
+    elif fixture.tier < use:
+        problems.add(source, fixture.line, "the fixture is defined in tier %d, but its first use "
+                     "is in tier %d. Define it in tier %d" % (fixture.tier, use, use),
+                     fixture.ident)
+
+
 def check(plan):
     problems = Problems()
     head, rows = check_header(plan, problems)
@@ -289,6 +422,7 @@ def check(plan):
         check_table(plan, head, rows, tiers, problems)
     for tier in tiers:
         check_tier(plan, tier, problems)
+    check_entries(plan, tiers, problems)
     return problems.lines()
 
 

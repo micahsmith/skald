@@ -48,15 +48,26 @@ field_line() {
   printf '%s\n' "$n"
 }
 
-# Replaces the value of field $3 in entry $2 of file $1 with $4, continuation lines included.
-set_field() {
+# Replaces field $3 of entry $2 in file $1, continuation lines included, with the text $4. An empty
+# $4 deletes the field.
+edit_field() {
   local n
   n=$(field_line "$1" "$2" "$3")
-  TEXT="- **$3.** $4" rewrite "$1" awk -v n="$n" '
-    NR == n { print ENVIRON["TEXT"]; skip = 1; next }
+  TEXT=$4 rewrite "$1" awk -v n="$n" '
+    NR == n { if (ENVIRON["TEXT"] != "") print ENVIRON["TEXT"]; skip = 1; next }
     skip && /^[ \t]+[^ \t]/ { next }
     { skip = 0; print }
   '
+}
+
+# Replaces the value of field $3 in entry $2 of file $1 with $4, continuation lines included.
+set_field() {
+  edit_field "$1" "$2" "$3" "- **$3.** $4"
+}
+
+# Deletes field $3 of entry $2 in file $1, continuation lines included.
+drop_field() {
+  edit_field "$1" "$2" "$3" ""
 }
 
 # Deletes entry $2 of file $1, from its heading up to the next heading.
@@ -307,4 +318,201 @@ test_fenced_lines_are_ignored() {
   check_plan "$P"
   assert_status 0
   assert_eq "" "$stdout"
+}
+
+test_duplicate_test_id_is_reported() {
+  base_pair
+  rewrite "$P" sed 's/^#### T5\./#### T4./'
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### T4.' 2): T4: "
+}
+
+test_duplicate_unit_id_is_reported() {
+  base_pair
+  rewrite "$P" sed 's/^#### U5\./#### U4./'
+  check_plan "$P"
+  assert_status 1
+  assert_has_line "$P:$(line_of "$P" '#### U4.' 2): U4: "
+}
+
+test_id_gaps_pass() {
+  base_pair
+  rewrite "$P" sed -e 's/^#### U5\./#### U9./' -e 's/^| 3 | U4, U5 |$/| 3 | U4, U9 |/'
+  set_field "$P" T6 Cites "AC-6, U9"
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_missing_test_field_is_reported() {
+  local field
+  for field in Cites Kind Setup Action Expected; do
+    base_pair
+    drop_field "$P" T4 "$field"
+    check_plan "$P"
+    assert_status 1
+    assert_has_line "$P:$(line_of "$P" '#### T4.'): T4: " "$field"
+  done
+}
+
+test_missing_unit_field_is_reported() {
+  local field
+  for field in 'Depends on' 'What to build' Interfaces; do
+    base_pair
+    drop_field "$P" U2 "$field"
+    check_plan "$P"
+    assert_status 1
+    assert_one_line "$P:$(line_of "$P" '#### U2.'): U2: " "$field"
+  done
+}
+
+test_missing_fixture_field_is_reported() {
+  local field
+  for field in 'Sets up' Inputs Returns; do
+    base_pair
+    drop_field "$P" F2 "$field"
+    check_plan "$P"
+    assert_status 1
+    assert_one_line "$P:$(line_of "$P" '#### F2.'): F2: " "$field"
+  done
+}
+
+test_empty_field_counts_as_missing() {
+  base_pair
+  edit_field "$P" T2 Action "- **Action.**"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### T2.'): T2: " Action
+}
+
+test_wrapped_setup_is_read() {
+  base_pair
+  edit_field "$P" T1 Setup "$(printf -- '- **Setup.** F1 and\n  F2.')"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T1 Setup): T1: " F2
+}
+
+test_manual_kind_is_reported() {
+  base_pair
+  set_field "$P" T5 Kind manual
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T5 Kind): T5: " manual
+}
+
+test_every_valid_kind_passes() {
+  local kind
+  for kind in automated human '`agent`' agent.; do
+    base_pair
+    set_field "$P" T6 Kind "$kind"
+    check_plan "$P"
+    assert_status 0
+    assert_eq "" "$stdout"
+  done
+}
+
+test_same_tier_dependency_is_reported() {
+  base_pair
+  set_field "$P" U3 "Depends on" "U1, U2"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" U3 'Depends on'): U3: " U2 "tier 2"
+}
+
+test_undefined_dependency_is_reported() {
+  base_pair
+  set_field "$P" U4 "Depends on" "U2, U9"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" U4 'Depends on'): U4: " U9
+}
+
+test_later_tier_dependency_is_reported() {
+  base_pair
+  set_field "$P" U2 "Depends on" "U1, U4"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" U2 'Depends on'): U2: " U4 "tier 3"
+}
+
+test_cites_nothing_is_reported() {
+  base_pair
+  set_field "$P" T2 Cites "the counting rule"
+  check_plan "$P"
+  assert_status 1
+  assert_has_line "$P:$(field_line "$P" T2 Cites): T2: " Cites
+}
+
+test_undefined_cited_unit_is_reported() {
+  base_pair
+  set_field "$P" T1 Cites "AC-1, U1, U9"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T1 Cites): T1: " U9
+}
+
+test_interface_test_before_its_unit() {
+  base_pair
+  set_field "$P" T1 Cites "AC-1, U2"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### T1.'): T1: " "tier 2"
+}
+
+test_interface_test_after_its_unit() {
+  base_pair
+  set_field "$P" T5 Cites "AC-5, U2"
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### T5.'): T5: " "tier 2"
+}
+
+test_test_citing_two_tiers_sits_in_the_later() {
+  base_pair
+  set_field "$P" T4 Cites "AC-4, U1, U4"
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_acceptance_test_gets_no_placement_check() {
+  base_pair
+  set_field "$P" T4 Cites "AC-4"
+  check_plan "$P"
+  assert_status 0
+  assert_eq "" "$stdout"
+}
+
+test_setup_names_a_later_fixture() {
+  base_pair
+  set_field "$P" T1 Setup "F1 and F2."
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T1 Setup): T1: " F2
+}
+
+test_setup_names_an_undefined_fixture() {
+  base_pair
+  set_field "$P" T1 Setup "F1 and F9."
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(field_line "$P" T1 Setup): T1: " F9
+}
+
+test_fixture_defined_before_first_use() {
+  base_pair
+  set_field "$P" T1 Setup "None."
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### F1.'): F1: " "tier 2"
+}
+
+test_unused_fixture_is_reported() {
+  base_pair
+  set_field "$P" T4 Setup "A file that holds a b b c c c."
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '#### F3.'): F3: "
 }
