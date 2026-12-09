@@ -1188,3 +1188,370 @@ test_stopped_run_prints_the_same_stop() {
   assert_eq "$first" "$stdout"
   assert_eq "$sum" "$(cksum < "$LOG")"
 }
+
+# Runs resume, which MUST print exactly RESULT=ok, then passes the probe that next gives at
+# attempt 1.
+resume_run() {
+  run_py resume "$LOG"
+  assert_status 0
+  assert_eq RESULT=ok "$stdout"
+  next_step
+  assert_eq probe "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+  advance
+}
+
+# Runs resume, which MUST exit 1 with the 4 stop lines, and sets OUT to them.
+resume_stops() {
+  run_py resume "$LOG"
+  assert_status 1
+  OUT=$stdout
+  STEP=$(key STEP)
+  assert_stopped
+}
+
+# Prints the hash of entry $1, such as F1, of the plan: the first 12 hex digits of the SHA-256 of
+# its heading and body lines, without trailing blank lines.
+entry_hash() {
+  printf '%s' "$(awk -v id="#### $1." 'index($0, id) == 1 { on = 1; print; next } on && /^#/ { exit } on' \
+    "$WD/plan-2026-12-09.md")" |
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
+}
+
+# Prints the hash of key $1 in the log's Hashes table.
+hash_of() {
+  awk -v key="$1" '/^## / { on = ($0 == "## Hashes"); next } on && $2 == key { gsub(/`/, "", $4); print $4 }' \
+    "$LOG"
+}
+
+# Prints the files that commit $1 changes, one per line.
+commit_files() {
+  git -C "$WT" diff-tree --no-commit-id --name-only -r "$1"
+}
+
+test_crash_resumes_at_the_unfinished_step() {
+  new_run
+  drive_to t1-U2
+  resume_run
+  next_step
+  assert_eq t1-U2 "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+  assert_eq 1 "$(rows | grep -c -x 't1-U1 ok')"
+}
+
+test_crash_keeps_the_attempt_count() {
+  new_run
+  drive_to t1-U1
+  rec red 'TESTS: python3 -m unittest tests.u1'
+  assert_status 0
+  resume_run
+  next_step
+  assert_eq t1-U1 "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+}
+
+# Resumes the run before each step but the first probe, and checks that next then prints the same
+# step. Collects each step.
+resume_and_collect() {
+  local before=$OUT
+  case $STEP in
+    probe | done) ;;
+    *)
+      resume_run
+      next_step
+      assert_eq "$before" "$OUT" ;;
+  esac
+  collect_steps
+}
+
+test_kill_between_any_two_commands() {
+  new_run
+  ON_STEP=resume_and_collect
+  drive_to done
+  assert_eq "$(cat "$REPO/tests/fixtures/implement/steps.txt")" "$(cat "$SANDBOX/steps")"
+}
+
+test_resume_refuses_a_missing_worktree() {
+  new_run
+  drive_to t1-U2
+  mv "$WD/worktree" "$SANDBOX/away"
+  resume_stops
+  first=$stdout
+  assert_contains "$(key REASON)" worktree
+  run_py next "$LOG"
+  assert_status 0
+  assert_eq "$first" "$stdout"
+  mv "$SANDBOX/away" "$WD/worktree"
+  run_py resume "$LOG"
+  assert_status 0
+  next_step
+  assert_eq probe "$STEP"
+}
+
+test_resume_check_stop_keeps_the_attempt_count() {
+  new_run
+  drive_to t1-U1
+  rec red 'TESTS: python3 -m unittest tests.u1'
+  mv "$WD/worktree" "$SANDBOX/away"
+  resume_stops
+  mv "$SANDBOX/away" "$WD/worktree"
+  resume_run
+  next_step
+  assert_eq t1-U1 "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+}
+
+test_resume_refuses_another_branch() {
+  new_run
+  drive_to t1-U2
+  git -C "$WD/worktree" checkout -qb other
+  resume_stops
+  case $(key REASON) in
+    *other* | *feature/wordstats*) ;;
+    *) fail "REASON names neither branch: $(key REASON)" ;;
+  esac
+}
+
+test_resume_refuses_a_head_that_does_not_descend() {
+  new_run
+  drive_to t1-fixtures
+  git -C "$WD/worktree" reset -q --hard "$START"
+  resume_stops
+  assert_contains "$(key REASON)" HEAD
+}
+
+test_failed_probe_resumes_at_the_probe() {
+  test_failed_probe_stops_the_run
+  run_py resume "$LOG"
+  assert_status 0
+  next_step
+  assert_eq probe "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+test_failed_test_commands_resumes_there() {
+  test_failed_test_commands_stops_the_run
+  resume_run
+  next_step
+  assert_eq test-commands "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+test_red_baseline_resumes_there() {
+  test_red_baseline_stops_the_run
+  resume_run
+  next_step
+  assert_eq baseline "$STEP"
+  assert_eq run-tests "$(key KIND)"
+  assert_eq 'python3 -m unittest' "$(keys TESTS)"
+}
+
+test_blocked_resumes_at_attempt_1() {
+  block_t1_u2
+  resume_run
+  next_step
+  assert_eq t1-U2 "$STEP"
+  assert_eq unit "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+test_blocked_triage_resumes_at_the_triage() {
+  new_run
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  rec blocked 'REASON: the plan contradicts the spec'
+  assert_status 0
+  next_step
+  assert_stopped
+  resume_run
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  assert_eq triage "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+  assert_eq 'python3 -m unittest tests.t1' "$(keys TESTS)"
+  rec ok
+  assert_status 0
+  next_step
+  assert_eq t1-T3 "$STEP"
+}
+
+test_red_stop_resumes_with_the_recorded_tests() {
+  test_unit_red_retries_then_stops
+  printf 'fix\n' > "$WT/user-fix.txt"
+  resume_run
+  next_step
+  assert_eq t1-U1 "$STEP"
+  assert_eq run-tests "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+  assert_eq 'python3 -m unittest tests.u1' "$(keys TESTS)"
+  rec ok
+  assert_status 0
+  drive_to t1-implementation-commit
+  advance
+  assert_contains "$(commit_files "$(commit_of t1-implementation-commit)")" user-fix.txt
+}
+
+test_red_stop_red_again_stops() {
+  test_unit_red_retries_then_stops
+  resume_run
+  next_step
+  assert_eq run-tests "$(key KIND)"
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_word "$(key REASON)" t1-U1
+}
+
+test_triage_red_stop_resumes_the_failed_step() {
+  test_tests_red_goes_to_triage_then_stops
+  resume_run
+  next_step
+  assert_eq t1-tests "$STEP"
+  assert_eq run-tests "$(key KIND)"
+  assert_eq 'python3 -m unittest tests.t1' "$(keys TESTS)"
+}
+
+test_deviation_resumes_like_red_tests() {
+  test_deviation_at_major_stops
+  resume_run
+  next_step
+  assert_eq t1-tests "$STEP"
+  assert_eq run-tests "$(key KIND)"
+  assert_eq 'python3 -m unittest tests.t1' "$(keys TESTS)"
+}
+
+test_needs_fixture_stop_resumes_at_attempt_1() {
+  test_needs_fixture_extends_once_then_stops
+  resume_run
+  next_step
+  assert_eq t1-tests "$STEP"
+  assert_eq tests "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+  rec needs-fixture 'REASON: another file'
+  assert_status 0
+  next_step
+  assert_eq t1-fixtures-extend "$STEP"
+  assert_eq 'another file' "$(key REQUEST)"
+}
+
+test_child_stop_resumes_the_child() {
+  test_review_child_without_report_retries_then_stops
+  resume_run
+  next_step
+  assert_eq t1-implementation-review "$STEP"
+  assert_eq child "$(key KIND)"
+  assert_eq 1 "$(key ATTEMPT)"
+}
+
+test_gate_stop_resumes_at_the_gate() {
+  test_gate_stops_on_a_major_row
+  resume_run
+  next_step
+  assert_stopped
+  assert_eq 2 "$(rows | grep -c -x 't1-implementation-gate stop')"
+}
+
+test_passing_gate_commits_the_user_fixes() {
+  test_gate_stops_on_a_major_row
+  printf 'accepted\n' > "$SANDBOX/reason"
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set \
+    "$WD/reviews/01-t1-implementation" LOG-3 status=skipped reason=- < "$SANDBOX/reason"
+  assert_status 0
+  printf 'fix\n' > "$WT/user-fix.txt"
+  resume_run
+  next_step
+  assert_eq t1-implementation-user-commit "$STEP"
+  assert_eq commit "$(key KIND)"
+  assert_eq 't1-implementation: fixes from the user' "$(key MESSAGE)"
+  advance
+  user=$(commit_of t1-implementation-user-commit)
+  assert_contains "$(commit_files "$user")" user-fix.txt
+  drive_to t1-fixtures-review
+  assert_same_commit "$user" "$(printf '%s\n' "$(key PROMPT)" | awk '{ print $3 }')"
+}
+
+test_changed_unit_in_a_started_stream_stops() {
+  new_run
+  drive_to t1-fixtures
+  rewrite "$WD/plan-2026-12-09.md" sed \
+    '/^- \*\*What to build\.\*\* `wordstats\/words\.py`/s/$/ It also strips digits./'
+  grep -q 'It also strips digits\.$' "$WD/plan-2026-12-09.md" || fail "the edit missed U1"
+  resume_stops
+  assert_word "$(key REASON)" t1-U1
+  assert_contains "$(key NEXT)" revert
+  assert_contains "$(key NEXT)" feature/wordstats
+}
+
+test_changed_header_stops() {
+  new_run
+  drive_to t1-fixtures
+  rewrite "$WD/plan-2026-12-09.md" sed '/^\*\*Goal\.\*\*/s/$/ Fast./'
+  resume_stops
+  assert_contains "$(key REASON)" header
+}
+
+test_changes_ahead_of_the_run_are_accepted() {
+  new_run
+  drive_to t1-fixtures
+  old=$(hash_of t1-F1)
+  assert_eq "$(entry_hash F1)" "$old"
+  rewrite "$WD/plan-2026-12-09.md" sed '/^- \*\*Sets up\.\*\*/s/$/ It ends with a newline./'
+  cat > "$SANDBOX/u4.md" <<'U4'
+#### U4. A usage line
+
+- **Depends on.** U1
+- **What to build.** `python3 -m wordstats` with no argument prints `usage: python3 -m wordstats <file>` to stderr and exits 2.
+- **Interfaces.** None.
+U4
+  rewrite "$WD/plan-2026-12-09.md" awk '
+    FNR == NR { block = block $0 "\n"; next }
+    seen && /^### Fixtures/ && !done { printf "%s\n", block; done = 1 }
+    /^#### U3\./ { seen = 1 }
+    1
+  ' "$SANDBOX/u4.md"
+  rewrite "$WD/plan-2026-12-09.md" sed 's/^| 2 | U3 |$/| 2 | U3, U4 |/'
+  grep -q -x -F '| 2 | U3, U4 |' "$WD/plan-2026-12-09.md" || fail "the edit missed the table row"
+  printf 'A late note.\n' >> "$WD/spec-2026-12-08.md"
+  resume_run
+  [ "$(hash_of t1-F1)" != "$old" ] || fail "the hash of t1-F1 did not change"
+  assert_eq "$(entry_hash F1)" "$(hash_of t1-F1)"
+  assert_eq "$(entry_hash U4)" "$(hash_of t2-U4)"
+  drive_to t2-U4
+  assert_eq 't2-U3 ok' "$(rows | tail -n 1)"
+}
+
+test_plan_change_that_fails_check_plan_stops() {
+  new_run
+  drive_to t1-fixtures
+  rewrite "$WD/plan-2026-12-09.md" sed '/^- \*\*Returns\.\*\* The path of the file\.$/d'
+  run_py resume "$LOG"
+  assert_status 1
+  assert_word "$stdout" F1
+  assert_contains "$stdout" Returns
+}
+
+test_reverted_plan_change_resumes() {
+  test_changed_header_stops
+  cp "$REPO/tests/fixtures/implement/plan-2026-12-09.md" "$WD/"
+  run_py resume "$LOG"
+  assert_status 0
+  assert_eq RESULT=ok "$stdout"
+  next_step
+  assert_eq probe "$STEP"
+}
+
+test_resume_on_a_complete_run_changes_nothing() {
+  new_run
+  drive_to done
+  snapshot > "$SANDBOX/before"
+  run_py resume "$LOG"
+  assert_status 0
+  run_py next "$LOG"
+  assert_status 0
+  assert_eq STEP=done "$stdout"
+  snapshot > "$SANDBOX/after"
+  cmp -s "$SANDBOX/before" "$SANDBOX/after" || fail "$(diff "$SANDBOX/before" "$SANDBOX/after")"
+}

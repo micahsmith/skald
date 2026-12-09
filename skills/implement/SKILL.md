@@ -37,7 +37,13 @@ Use `mktemp` or a system temp directory only inside a script bundled with this s
 The argument is a plan file, or the index file of a split plan. Its name has the shape
 `plan-<date>.md`. The run log is `run-<date>.md` in the work directory, with the same date.
 
-- **A run log exists.** Run `python3 scripts/run.py resume <run-log>`, then go to "The Loop".
+Before the first command, tell the user: if this session ends while a child session runs, they
+MUST stop that child before they run `/implement` again, because a rerun starts a second child on
+the same review directory.
+
+- **A run log exists.** Run `python3 scripts/run.py resume <run-log>`, then go to "The Loop". When
+  a check of `resume` fails, it exits 1 and prints the stop lines that `next` prints for
+  `STEP=stopped`. Act on them as "The End" states.
 - **No run log exists.** The branch is the `--branch` value. Without `--branch`, ask the user one
   question that proposes the name of the work directory as the branch, with no prefix. For a plan
   in `scratch/wordstats/`, propose `wordstats`. Then run:

@@ -17,6 +17,7 @@ if sys.version_info < (3, 11):
 
 sys.dont_write_bytecode = True
 
+import functools
 import hashlib
 import os
 import re
@@ -26,6 +27,7 @@ from plan_file import LINK, fail, load
 
 USAGE = """Usage:
   run.py init <plan> <branch>
+  run.py resume <run-log>
   run.py next <run-log>
   run.py record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
   run.py commit <run-log> <step>
@@ -43,6 +45,16 @@ SKILLS = ("deep-review", "validate-review", "fix-review")
 WHOLE_SUITE = ("baseline", "suite", "final-suite")
 MAJOR = ("Blocking", "Major")
 BELOW_MAJOR = ("Suggestion", "Style")
+# The causes of a stop after which the stopped step runs its recorded tests, as the spec's FR-37
+# states for red tests and deviations.
+RERUN = ("red", "deviation")
+# The step IDs of the stream that owns each kind of hash key of tier n, after "t<n>-".
+STREAM_STEPS = {
+    "table": r"U\d+|implementation-.+",
+    "U": r"U\d+|implementation-.+",
+    "F": r"fixtures(-.+)?",
+    "T": r"interface|tests(-.+)?|T\d+(-.+)?",
+}
 # The results that record takes for each KIND, and the keys that each result's details MUST hold.
 # A probe's ok needs one SKILL line per name in SKILLS, which missing_lines checks. record writes
 # done as ok or failed, after the step's verify.
@@ -164,12 +176,19 @@ class Run:
             fail("the run log %s has no Branch line in the form that run.py init writes. Restore "
                  "that line." % log_path)
         self.branch, self.start = branch.groups()
-        self.plan = load(self.plan_path)
         rows = self.log.rows
         self.stop_index = last_index(rows, lambda row: row.result == "stop")
+        # A failed resume check stops no step, so attempt numbers count from the newest stop of a
+        # step.
+        self.reset_index = last_index(
+            rows, lambda row: row.result == "stop" and row.step != "resume")
         self.resume_index = last_index(rows, lambda row: row.step == "resume")
         self.stopped = self.stop_index >= 0 and not any(
             row.step == "resume" and row.result == "ok" for row in rows[self.stop_index + 1:])
+
+    @functools.cached_property
+    def plan(self):
+        return load(self.plan_path)
 
     def passed(self, step):
         """Tells whether the newest row of the step is ok or empty, or is red with a triage after it
@@ -185,7 +204,7 @@ class Run:
 
     def tries(self, step):
         """Returns the rows of the step that count toward its attempt number."""
-        start = self.stop_index + 1
+        start = self.reset_index + 1
         if step == "probe":
             start = max(start, self.resume_index + 1)
         return [row for row in self.log.rows[start:] if row.step == step]
@@ -194,6 +213,12 @@ class Run:
         """Returns the rows of the step that come after the row."""
         index = next(index for index, found in enumerate(self.log.rows) if found is row)
         return [found for found in self.log.rows[index + 1:] if found.step == step]
+
+    def tries_after(self, step, row):
+        """Returns the rows of the step that come after the row and count toward its attempt
+        number."""
+        start = max(self.log.rows.index(row), self.reset_index) + 1
+        return [found for found in self.log.rows[start:] if found.step == step]
 
     def newest_ok(self, step):
         for row in reversed(self.log.rows):
@@ -617,9 +642,42 @@ def current(run, act=False):
 
 def attempt(run, step, tries):
     """Returns the step at the attempt after its rows in tries, or what follows its newest row when
-    that row failed."""
+    that row failed. With no row in tries, returns the triage or fixtures extension that a stop
+    interrupted, else the step."""
     step.attempt = len(tries) + 1
-    return after(run, step, tries) if tries else step
+    if stopped_red(run, step):
+        return rerun(run, step, tries)
+    if tries:
+        return after(run, step, tries)
+    newest = run.latest(step.ident)
+    if newest and newest.result in ("red", "mismatch", "needs-fixture"):
+        return after(run, step, [newest])
+    return step
+
+
+def stopped_red(run, step):
+    """Tells whether the newest stop or ok row of the step is a stop for red tests or a deviation.
+    The performer of an agent test runs again after such a stop, so it is left out."""
+    for row in reversed(run.log.rows):
+        if row.step == step.ident and row.result in ("ok", "stop"):
+            return (row.result == "stop" and row.value("CAUSE") in RERUN
+                    and step.kind != "agent-test")
+    return False
+
+
+def rerun(run, step, tries):
+    """Returns the step as a run-tests step with its recorded tests, or the Stop of a red row in
+    tries."""
+    found = step
+    if step.kind != "run-tests":
+        commands = next((row.values("TESTS") for row in reversed(run.log.rows)
+                         if row.step == step.ident and row.values("TESTS")), [])
+        found = Step(step.ident, "run-tests", [("TESTS", command) for command in commands])
+        found.attempt = step.attempt
+    if not tries:
+        return found
+    return red(run, step.ident, tries[-1], "the tests are red again after the stop",
+               "; ".join(value for key, value in found.keys if key == "TESTS"))
 
 
 def after(run, step, tries):
@@ -690,7 +748,7 @@ def triage(run, step, row):
             value for key, value in step.keys if key == "TESTS"]
         keys += [("TESTS", command) for command in commands]
     found = Step(step.ident + "-triage", "triage", keys)
-    tries = run.rows_after(found.ident, row)
+    tries = run.tries_after(found.ident, row)
     found.attempt = len(tries) + 1
     newest = tries[-1] if tries else Row(found.ident, 0, "")
     if newest.result == "ok":
@@ -714,7 +772,7 @@ def extend(run, step, row):
     found = Step("t%s-fixtures-extend" % keys["TIER"], "fixtures", [
         ("TIER", keys["TIER"]), ("PLAN_FILE", keys["PLAN_FILE"]),
         ("REQUEST", "; ".join(row.values("REASON")))])
-    tries = run.rows_after(found.ident, row)
+    tries = run.tries_after(found.ident, row)
     if tries and tries[-1].result == "ok":
         return step
     return attempt(run, found, tries)
@@ -726,6 +784,19 @@ def tier_file(run, ident):
     files = [tier.source.name for tier in run.plan.tiers
              if match and tier.number == int(match.group(1))]
     return files[0] if files else run.plan_path
+
+
+def record_stop(run, stop, number):
+    """Appends the row of the stop at attempt number, sets the Status line, and writes the log.
+    Returns the row."""
+    row = Row(stop.step, number, "stop", "", "\n".join((
+        "REASON: " + stop.reason, "DETAIL: " + stop.detail,
+        "NEXT: %s. Then run /implement %s." % (stop.what_next, run.plan_path),
+        "CAUSE: " + stop.cause)))
+    run.log.rows.append(row)
+    run.log.header["Status"] = "stopped at `%s`" % stop.step
+    run.log.write()
+    return row
 
 
 def print_stop(row):
@@ -745,14 +816,7 @@ def command_next(log_path):
     count = len(run.log.rows)
     found = current(run, act=True)
     if isinstance(found, Stop):
-        row = Row(found.step, max(1, len(run.tries(found.step))), "stop", "", "\n".join((
-            "REASON: " + found.reason, "DETAIL: " + found.detail,
-            "NEXT: %s. Then run /implement %s." % (found.what_next, run.plan_path),
-            "CAUSE: " + found.cause)))
-        run.log.rows.append(row)
-        run.log.header["Status"] = "stopped at `%s`" % found.step
-        run.log.write()
-        print_stop(row)
+        print_stop(record_stop(run, found, max(1, len(run.tries(found.step)))))
         return 0
     if found is None:
         run.log.batch = final_batch(run)
@@ -928,6 +992,103 @@ def command_batch(log_path):
     return 0
 
 
+def command_resume(log_path):
+    run = Run(log_path)
+    if run.complete:
+        print("RESULT=ok")
+        return 0
+    number = len(run.tries("resume")) + 1
+    stop = check_worktree(run) or check_plan_changes(run)
+    if stop:
+        print_stop(record_stop(run, stop, number))
+        return 1
+    run.log.hashes = plan_hashes(run.plan)
+    run.log.rows.append(Row("resume", number, "ok"))
+    run.log.header["Status"] = "running"
+    run.log.write()
+    print("RESULT=ok")
+    return 0
+
+
+def resume_stop(reason, detail, what_next):
+    return Stop("resume", "resume: " + reason, detail, what_next, "resume")
+
+
+def check_worktree(run):
+    """Returns the Stop of the first check of the worktree that fails: it is a git worktree, it is
+    on the run's branch, and its HEAD descends from the last recorded commit. Else returns None."""
+    top = git(run.worktree, "rev-parse", "--show-toplevel")
+    found = os.path.realpath(top.stdout.strip()) if top.returncode == 0 else None
+    if found != os.path.realpath(run.worktree):
+        return resume_stop("the worktree %s is missing, or is not a git worktree" % run.worktree,
+                           run.worktree, "Restore the git worktree of the branch %s at %s"
+                           % (run.branch, run.worktree))
+    branch = git(run.worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if branch.returncode != 0 or branch.stdout.strip() != run.branch:
+        on = "the branch " + branch.stdout.strip() if branch.returncode == 0 else "no branch"
+        return resume_stop("the worktree is on %s, not on the run's branch %s"
+                           % (on, run.branch), run.worktree,
+                           "In %s, check out the branch %s" % (run.worktree, run.branch))
+    last = run.last_commit()
+    if git(run.worktree, "merge-base", "--is-ancestor", last, "HEAD").returncode != 0:
+        return resume_stop("the worktree's HEAD does not descend from %s, the last commit of the "
+                           "run" % last, run.worktree, "In %s, reset the branch %s to %s or to a "
+                           "commit after it" % (run.worktree, run.branch, last))
+    return None
+
+
+def check_plan_changes(run):
+    """Returns the Stop of a plan change that resume refuses: a changed header, a changed, added,
+    or removed entry of a stream that has a row, or a plan that check-plan.py rejects. Else
+    returns None. The spec is never hashed, so it may change freely."""
+    old = dict(run.log.hashes)
+    new = dict(plan_hashes(run.plan))
+    if old == new:
+        return None
+    if old.get("header") != new.get("header"):
+        return resume_stop("the header of the plan changed: its title, Goal, Spec, or Start "
+                           "branch", run.plan_path, revert(run, "the header"))
+    changed = [key for key in dict.fromkeys(list(old) + list(new)) if old.get(key) != new.get(key)]
+    started = [key for key in changed if stream_started(run, key)]
+    if started:
+        return resume_stop("the plan changed entries of streams that have started: "
+                           + ", ".join(started), run.plan_path, revert(run, ", ".join(started)))
+    problems = plan_problems(run.plan_path, run.plan_path)
+    if problems:
+        return resume_stop("check-plan.py finds problems in the changed plan: "
+                           + "; ".join(problems), run.plan_path,
+                           "Fix the problems in the plan, or revert the change")
+    return None
+
+
+def revert(run, change):
+    return ("In %s, revert the change to %s, or plan the rest as a new plan whose start branch is "
+            "%s" % (run.plan_path, change, run.branch))
+
+
+def stream_started(run, key):
+    """Tells whether a row belongs to the stream that owns the hash key t<n>-table or t<n>-<ID>. A
+    key of another shape counts as started."""
+    match = re.match(r"^t(\d+)-(table|[UFT])", key)
+    if not match:
+        return True
+    pattern = re.compile(r"^t%s-(%s)$" % (match.group(1), STREAM_STEPS[match.group(2)]))
+    return any(pattern.match(row.step) for row in run.log.rows)
+
+
+def plan_problems(plan_path, name):
+    """Returns the problem lines that check-plan.py prints for the plan. Exits 2 when check-plan.py
+    cannot check it."""
+    checked = subprocess.run((sys.executable, os.path.join(SCRIPTS, "check-plan.py"), plan_path),
+                             capture_output=True, text=True)
+    if checked.returncode == 1 and checked.stdout:
+        return checked.stdout.rstrip().split("\n")
+    if checked.returncode != 0:
+        lines = checked.stderr.strip().splitlines() or ["exit %d" % checked.returncode]
+        fail("check-plan.py cannot check %s: %s" % (name, lines[-1].removeprefix("ERROR: ")))
+    return []
+
+
 def check_init(plan_arg, plan_path, branch):
     """Runs the checks of init that come before any change. Returns the plan, the repository root,
     and the start commit. Raises Refused when a check fails."""
@@ -936,14 +1097,10 @@ def check_init(plan_arg, plan_path, branch):
     log_path = run_log_path(plan_path)
     if os.path.lexists(log_path):
         raise Refused("the run log %s exists. Resume that run with run.py resume" % log_path)
-    checked = subprocess.run((sys.executable, os.path.join(SCRIPTS, "check-plan.py"), plan_path),
-                             capture_output=True, text=True)
-    if checked.returncode == 1 and checked.stdout:
+    problems = plan_problems(plan_path, plan_arg)
+    if problems:
         raise Refused("check-plan.py finds problems in the plan. Fix them:\n"
-                      + checked.stdout.rstrip())
-    if checked.returncode != 0:
-        lines = checked.stderr.strip().splitlines() or ["exit %d" % checked.returncode]
-        fail("check-plan.py cannot check %s: %s" % (plan_arg, lines[-1].removeprefix("ERROR: ")))
+                      + "\n".join(problems))
     plan = load(plan_path)
     work_dir = os.path.dirname(plan_path)
     top = git(work_dir, "rev-parse", "--show-toplevel")
@@ -1013,6 +1170,7 @@ def command_init(plan_arg, branch):
 
 COMMANDS = {
     "init": (command_init, 2, "the plan and the branch"),
+    "resume": (command_resume, 1, "the run log"),
     "next": (command_next, 1, "the run log"),
     "record": (command_record, 3, "the run log, the step, and the result"),
     "commit": (command_commit, 2, "the run log and the step"),
