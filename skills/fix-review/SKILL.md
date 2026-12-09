@@ -187,11 +187,19 @@ with `status=queued` and a decision, or with `status=skipped` and a reason.
 
 ### 5. Verify
 
-After the last fixer returns, run the full test suite yourself. If the project has no tests, skip
-this step and state that in step 6.
+After the last fixer returns, run the tests yourself:
 
-Attribute each failure to a row by footprint: match the failing file or test to the files in the
-row's Files Touched in `fixes.md`. Send each failure back to one fixer for that row, once:
+- In interactive mode, run the full test suite.
+- In automatic mode, run the commands of the `- Tests:` lines of `fixes.md`, rather than the full
+  test suite. A line's command is its text before the last ` — `, without surrounding backticks. A
+  line with no ` — `, or with the command `none`, holds no command. Run each distinct command once.
+
+If the project has no tests, or no line holds a command in automatic mode, skip this step and state
+that in step 6.
+
+In interactive mode, attribute each failure to a row by footprint: match the failing file or test to
+the files in the row's Files Touched in `fixes.md`. In automatic mode, attribute each failing
+command to each row whose `- Tests:` line holds it. Send each failure to one fixer per row, once:
 
 1. Run `python3 scripts/triage.py set <review-dir> <ID> status=in-progress`.
 2. Start a fixer on the session default model. Give it the inputs of step 3, with the row's Files
@@ -199,9 +207,9 @@ row's Files Touched in `fixes.md`. Send each failure back to one fixer for that 
    output.
 3. When it returns, run `ingest <review-dir> <ID>`.
 
-Then run the full suite again. If a failure in the row's footprint remains, set the row to
-`blocked`, with the failing test as `reason=-`. A failure that matches no footprint may predate the
-fixes. Report it to the user and leave it alone.
+Then run the full suite again, or the same commands in automatic mode. If a failure attributed to
+the row remains, set the row to `blocked`, with the failing test as `reason=-`. A failure that
+matches no footprint may predate the fixes. Report it to the user and leave it alone.
 
 ### 6. Report
 
@@ -211,9 +219,9 @@ Delete the returns directory if it is empty: `rmdir <RETURNS>`. Then run the sum
 python3 scripts/triage.py summary <review-dir>
 ```
 
-In interactive mode, give the user the `summary` output, the result of the full test suite, the
-review directory, and a reminder that no change is committed.
+In interactive mode, give the user the `summary` output, the result of the test run, the review
+directory, and a reminder that no change is committed.
 
-In automatic mode, end with the uncommitted changes listed in step 1, the result of the full test
-suite, and the "Needs you" lines of `summary`. Those lines list each row that is
+In automatic mode, end with the uncommitted changes listed in step 1, the result of the test run,
+and the "Needs you" lines of `summary`. Those lines list each row that is
 `awaiting-decision`, `blocked`, or `unclear`, with its severity.

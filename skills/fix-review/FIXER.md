@@ -37,7 +37,7 @@ each test you added, and each test command you ran with its result.
 
    Follow the patterns of the surrounding code.
 4. **Test.** Run the regression test and the tests that cover your footprint. Run only targeted
-   tests, because the coordinator runs the full suite. Run no tests if your prompt forbids them.
+   tests. The coordinator reruns the command you report. Run no tests if your prompt forbids them.
 5. **Return.**
 
 ## When to Return `blocked`
@@ -68,3 +68,7 @@ NOTE: <two to four sentences: what changed and where, or why the issue is blocke
 ```
 
 Write `FILES: none` only when the fix was already present and you changed nothing.
+
+Write exactly one `TESTS` line, with one command that runs the tests of step 4. The `<command>`
+may be `none` when no test covers your fix. If your prompt forbids tests, still report the command
+that covers your fix, with `not run (<reason>)`.
