@@ -62,6 +62,7 @@ fn staging_folders(root: &Path) -> Vec<String> {
 const FILLED_PAIR: &str = "<!-- shared: kb -->\n\n## KB\n\nRun it.\n\n<!-- end shared -->\n";
 const EMPTY_PAIR: &str = "<!-- shared: kb -->\n<!-- end shared -->\n";
 const MISSING_BLOCK: &str = "Intro\n<!-- shared: nope -->\n<!-- end shared -->\n";
+const OUTSIDE: &str = "outside hooks/, skills/, and shared-scripts/";
 
 /// Builds a fresh minimal source whose `skills/a/SKILL.md` holds `skill` and whose
 /// `shared-blocks/kb.md` holds `block`. Returns the built `skills/a/SKILL.md`.
@@ -330,10 +331,7 @@ fn link_outside_the_source_fails() {
 
     let message = build_err(&root, Some(&out));
 
-    assert_contains(
-        &message,
-        &["skills/a/scripts/kb.sh", "outside hooks/ and skills/"],
-    );
+    assert_contains(&message, &["skills/a/scripts/kb.sh", OUTSIDE]);
 }
 
 #[test]
@@ -350,8 +348,47 @@ fn link_to_a_folder_beside_skills_fails() {
 
         let message = build_err(&root, Some(&out));
 
-        assert_contains(&message, &["skills/a/cfg", "outside hooks/ and skills/"]);
+        assert_contains(&message, &["skills/a/cfg", OUTSIDE]);
     }
+}
+
+#[test]
+fn link_into_shared_scripts_builds_a_copy() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    write(&root.join("shared-scripts/m.py"), "X = 1\n");
+    link(
+        "../../../shared-scripts/m.py",
+        &root.join("skills/a/scripts/m.py"),
+    );
+    let out = tmp.path().join("out");
+
+    xtask::build(&root, Some(&out)).unwrap();
+
+    let copy = out.join("skills/a/scripts/m.py");
+    assert!(
+        is_regular_file(&copy),
+        "{} is not a regular file",
+        copy.display()
+    );
+    assert_eq!(read(&copy), "X = 1\n");
+    assert_eq!(names(&out), [".claude-plugin", "hooks", "skills"]);
+}
+
+#[test]
+fn link_beside_shared_scripts_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    write(&root.join("shared-scripts-x/m.py"), "X = 1\n");
+    link(
+        "../../../shared-scripts-x/m.py",
+        &root.join("skills/a/scripts/m.py"),
+    );
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &["skills/a/scripts/m.py", OUTSIDE]);
 }
 
 #[test]
@@ -477,7 +514,7 @@ fn link_to_the_skills_folder_fails() {
 
     let message = build_err(&root, Some(&out));
 
-    assert_contains(&message, &["skills/a/all", "outside hooks/ and skills/"]);
+    assert_contains(&message, &["skills/a/all", OUTSIDE]);
     assert!(is_missing(&out));
 }
 

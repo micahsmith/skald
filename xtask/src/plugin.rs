@@ -9,6 +9,7 @@ use crate::{Block, Error, Ignored, PLUGIN_DIRS, is_markdown, markers, read_block
 
 const PLUGIN_JSON: &str = ".claude-plugin/plugin.json";
 const DEFAULT_OUT: &str = "target/plugin";
+const SHARED_SCRIPTS: &str = "shared-scripts";
 
 /// Copies the plugin in `root` into `out`, or into `root/target/plugin` when `out` is `None`, and
 /// fills each marker pair in its `.md` files from `root/shared-blocks`. `out` MUST be absolute,
@@ -134,11 +135,17 @@ fn check_plugin_json(root: &Path) -> Result<(), Error> {
 }
 
 /// Returns one line for each link under `hooks/` and `skills/` that is missing its target or
-/// resolves outside those two folders. Fails when `hooks/` or `skills/` is missing.
+/// resolves outside `hooks/`, `skills/`, and `shared-scripts/`. Fails when `hooks/` or `skills/`
+/// is missing. A missing `shared-scripts/` is allowed.
 pub(crate) fn check_links(root: &Path) -> Result<Vec<String>, Error> {
     let mut bases = Vec::new();
     for top in PLUGIN_DIRS {
         bases.push(fs::canonicalize(root.join(top)).map_err(|err| Error::io(Path::new(top), err))?);
+    }
+    match fs::canonicalize(root.join(SHARED_SCRIPTS)) {
+        Ok(base) => bases.push(base),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(Error::io(Path::new(SHARED_SCRIPTS), err)),
     }
     let mut problems = Vec::new();
     for top in PLUGIN_DIRS {
@@ -166,9 +173,8 @@ fn check_links_under(
             .any(|base| target != *base && target.starts_with(base))
         {
             problems.push(format!(
-                "{}: the link target is outside {}",
-                rel.display(),
-                PLUGIN_DIRS.map(|top| format!("{top}/")).join(" and ")
+                "{}: the link target is outside hooks/, skills/, and shared-scripts/",
+                rel.display()
             ));
         }
     } else if meta.is_dir() {

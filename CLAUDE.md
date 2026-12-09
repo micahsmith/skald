@@ -34,8 +34,9 @@ Hooks that ship as part of the plugin are located in `hooks`.
   - The text of a shared block lives in `shared-blocks/<name>.md`. A skill file holds an empty
     marker pair in its place: the line `<!-- shared: <name> -->`, then the line
     `<!-- end shared -->`. The build fills in the text.
-  - A skill shares a whole file through a relative symlink. Its target MUST be inside `skills/` or
-    `hooks/`.
+  - A skill shares a whole file through a relative symlink. Its target MUST be inside `skills/`,
+    `hooks/`, or `shared-scripts/`.
+    `shared-scripts/` holds the files that several skills link and no skill owns.
 - Skills that write files MUST try to resolve save location using the same convention. These
   skills MUST NOT use `mktemp` or a system temp directory outside a bundled script. Instructions
   on file path resolution MUST be duplicated inline for any skill that writes files. Any change to
