@@ -43,6 +43,7 @@ HASH_HEAD = "| Entry | Hash |"
 BATCH_HEADING = "## Final Batch"
 SKILLS = ("deep-review", "validate-review", "fix-review")
 WHOLE_SUITE = ("baseline", "suite", "final-suite")
+FINAL_ROUNDS = 3
 MAJOR = ("Blocking", "Major")
 BELOW_MAJOR = ("Suggestion", "Style")
 # The causes of a stop after which the stopped step runs its recorded tests, as the spec's FR-37
@@ -233,9 +234,9 @@ class Run:
                 return row
         return None
 
-    def last_commit(self):
-        """Returns the newest commit in the rows, or the start commit."""
-        for row in reversed(self.log.rows):
+    def last_commit(self, end=None):
+        """Returns the newest commit in the rows before index end, or the start commit."""
+        for row in reversed(self.log.rows[:end]):
             if row.commit:
                 return row.commit
         return self.start
@@ -433,11 +434,16 @@ def sequence(run):
         end = yield from stream(run, tier, "tests", end)
     yield Step("suite", "run-tests", [("TESTS", run.suite)])
     yield commit_step("suite-commit", "suite: test fixes")
-    yield from checkpoint(run, "final-r1", run.start)
-    if not round_ends(run, "final-r1"):
-        yield Stop("final-r2-review", "final loop: round 2 is not built", run.log.path,
-                   "Review the fixes of final-r1 in %s by hand" % run.worktree, "final-loop")
-    if round_commits(run, "final-r1"):
+    base = run.start
+    made_commit = False
+    for number in range(1, FINAL_ROUNDS + 1):
+        label = "final-r%d" % number
+        commits = yield from checkpoint(run, label, base)
+        made_commit = made_commit or bool(commits)
+        if round_ends(run, label):
+            break
+        base = reviewed_head(run, label)
+    if made_commit:
         yield Step("final-suite", "run-tests", [("TESTS", run.suite)])
         yield commit_step("final-suite-commit", "final-suite: test fixes")
 
@@ -510,12 +516,22 @@ def round_commits(run, label):
 
 
 def round_ends(run, label):
-    """Tells whether the final loop ends after the round of label, by the first two conditions of
-    the spec's FR-40."""
-    if not round_commits(run, label):
-        return True
-    return not any(severity in MAJOR and status == "fixed"
-                   for severity, status in fixes_rows(review_folder(run, label)))
+    """Tells whether the final loop ends after the round of label, by the spec's FR-40."""
+    return (label == "final-r%d" % FINAL_ROUNDS or not round_commits(run, label)
+            or not fixed_major(run, label))
+
+
+def fixed_major(run, label):
+    """Tells whether the fixes.md of the label's review has a Blocking or Major row that is fixed."""
+    return any(severity in MAJOR and status == "fixed"
+               for severity, status in fixes_rows(review_folder(run, label)))
+
+
+def reviewed_head(run, label):
+    """Returns the head that the label's review reviewed: the newest commit recorded before the row
+    of that review."""
+    row = run.newest_ok(label + "-review")
+    return run.last_commit(run.log.rows.index(row))
 
 
 def new_review(run, label):
@@ -873,8 +889,28 @@ def final_batch(run):
     suite = [row for row in run.log.rows if row.step in WHOLE_SUITE][-1]
     lines += ["", "### Last Whole-Suite Run", "", "%s: %s" % (
         suite.step, "ok" if run.passed(suite.step) else suite.result)]
+    uncovered = [git_or_fail(run.worktree, "rev-parse", "--short", row.commit)
+                 for row in uncovered_commits(run)]
+    if uncovered:
+        lines += ["", "### Unreviewed Commits", "", "No review covered %s: %s." % (
+            "this commit" if len(uncovered) == 1 else "these commits",
+            ", ".join("`%s`" % commit for commit in uncovered))]
     lines += ["", "Nothing was pushed or merged."]
     return "\n".join(lines) + "\n"
+
+
+def uncovered_commits(run):
+    """Returns the commit rows that no review covered, as the spec's FR-41 states: the commits of
+    final round 3 when its fixes.md has a fixed Blocking or Major row, and an ok
+    final-suite-commit."""
+    label = "final-r%d" % FINAL_ROUNDS
+    rows = round_commits(run, label)
+    if rows and not fixed_major(run, label):
+        rows = []
+    final_suite = run.latest("final-suite-commit")
+    if final_suite and final_suite.result == "ok":
+        rows.append(final_suite)
+    return rows
 
 
 def missing_lines(kind, result, detail):

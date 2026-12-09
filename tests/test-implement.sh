@@ -1555,3 +1555,165 @@ test_resume_on_a_complete_run_changes_nothing() {
   snapshot > "$SANDBOX/after"
   cmp -s "$SANDBOX/before" "$SANDBOX/after" || fail "$(diff "$SANDBOX/before" "$SANDBOX/after")"
 }
+
+collect_steps_and_prompts() {
+  collect_steps
+  collect_prompts
+}
+
+# Prints the base commit of the PROMPT that collect_prompts saved for step $1.
+base_of() {
+  prompt_of "$1" | awk '{ print $3 }'
+}
+
+# Fails when the steps that collect_steps saved hold step $1.
+assert_no_step() {
+  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
+    fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
+  fi
+}
+
+# Prints the step that collect_steps saved after step $1.
+step_after() {
+  awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
+}
+
+# Prints the short sha of the commit that the newest row of step $1 records.
+short_of() {
+  git -C "$WT" rev-parse --short "$(commit_of "$1")"
+}
+
+# Prints each line of stdout that says that no review covered a commit.
+uncovered_lines() {
+  grep -i 'no review covered' <<< "$stdout" || true
+}
+
+test_round_2_base_is_round_1_head() {
+  new_run
+  REVIEW_final_r1=major-fixed
+  drive_to final-r2-review
+  prompt=$(key PROMPT)
+  base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
+  assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --no-fetch" \
+    "$prompt"
+  assert_eq 'suite-commit empty' "$(rows | grep '^suite-commit ')"
+  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$base"
+}
+
+test_loop_ends_without_a_commit() {
+  new_run
+  REVIEW_final_r1=major-fixed
+  FIX_CHANGE_final_r1=0
+  ON_STEP=collect_steps
+  drive_to done
+  assert_no_step final-r2-review
+  assert_no_step final-suite
+  assert_eq done "$(step_after final-r1-fixes-commit)"
+  assert_eq 'final-r1-fixes-commit empty' "$(rows | grep '^final-r1-fixes-commit ')"
+}
+
+test_loop_ends_without_a_fixed_major_row() {
+  new_run
+  ON_STEP=collect_steps
+  drive_to done
+  assert_no_step final-r2-review
+  assert_eq 'final-r1-fixes-commit ok' "$(rows | grep '^final-r1-fixes-commit ')"
+  assert_eq final-suite "$(step_after final-r1-fixes-commit)"
+}
+
+# Runs the whole plan with a fixed Major row in each final round, collecting each step and PROMPT.
+three_rounds() {
+  new_run
+  REVIEW_final_r1=major-fixed
+  REVIEW_final_r2=major-fixed
+  REVIEW_final_r3=major-fixed
+  ON_STEP=collect_steps_and_prompts
+  drive_to done
+}
+
+test_loop_ends_after_round_3() {
+  three_rounds
+  assert_eq "$(printf 'final-r%s-review\n' 1 2 3)" \
+    "$(awk '$1 ~ /^final-.*-review$/ { print $1 }' "$SANDBOX/steps")"
+  assert_eq "$(printf 'final-r%s-gate ok\n' 1 2 3)" "$(rows | grep '^final-.*-gate ')"
+  assert_same_commit "$START" "$(base_of final-r1-review)"
+  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$(base_of final-r2-review)"
+  assert_same_commit "$(commit_of final-r1-fixes-commit)" "$(base_of final-r3-review)"
+  assert_contains "$(prompt_of final-r3-review)" '--label final-r3 '
+  assert_eq final-suite "$(step_after final-r3-fixes-commit)"
+}
+
+test_batch_names_uncovered_round_3_commits() {
+  three_rounds
+  run_py batch "$LOG"
+  assert_status 0
+  assert_word "$(uncovered_lines)" "$(short_of final-r3-fixes-commit)"
+  case $(uncovered_lines) in
+    *"$(short_of final-r2-fixes-commit)"*) fail "round 2's commit is named as uncovered" ;;
+  esac
+}
+
+test_batch_names_a_final_suite_commit() {
+  new_run
+  drive_to final-suite
+  rec red
+  assert_status 0
+  next_step
+  assert_eq final-suite-triage "$STEP"
+  printf 'fix\n' > "$WT/late-fix.txt"
+  rec ok
+  assert_status 0
+  drive_to done
+  assert_eq 'final-suite-commit ok' "$(rows | grep '^final-suite-commit ')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_word "$(uncovered_lines)" "$(short_of final-suite-commit)"
+}
+
+test_batch_has_no_uncovered_note_otherwise() {
+  new_run
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq '' "$(uncovered_lines)"
+}
+
+test_batch_holds_every_item() {
+  new_run
+  REVIEW_t1_implementation=below-major
+  drive_to t1-tests
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  assert_status 0
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  rec ok 'REMOVED: test_extra — checks empty input — raises KeyError'
+  assert_status 0
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" feature/wordstats
+  assert_contains "$stdout" "$WD/worktree"
+  for sha in $(git rev-list "$START..feature/wordstats"); do
+    assert_word "$stdout" "$(git rev-parse --short "$sha")"
+  done
+  status_md=reviews/01-t1-implementation/status.md
+  assert_contains "$stdout" "$status_md"
+  under=$(awk -v link="$status_md" 'index($0, link) { on = 1; next } on && /^(#|\[)/ { exit } on' \
+    <<< "$stdout")
+  assert_contains "$under" 'DES-1 | Suggestion |'
+  assert_contains "$under" 'STY-1 | Style |'
+  if grep -q -F '| Major |' <<< "$stdout"; then
+    fail "the batch holds a Major row: $stdout"
+  fi
+  assert_contains "$stdout" 'test_extra — checks empty input — raises KeyError'
+  assert_word "$stdout" T5
+  t5=$(awk '/T5\./ { on = 1 } on && /^### / { exit } on' <<< "$stdout")
+  assert_contains "$t5" 'Setup.** None.'
+  assert_contains "$t5" \
+    'A person reads the `wordstats` section of `README.md` and runs the command it shows.'
+  assert_contains "$t5" 'The output matches the output that the section shows.'
+  agents=$(grep -F 'agent-tests/T3.md' <<< "$stdout") || fail "no line links agent-tests/T3.md"
+  assert_word "$agents" 1
+  assert_contains "$stdout" 'final-suite: ok'
+  assert_contains "$stdout" 'Nothing was pushed or merged.'
+}
