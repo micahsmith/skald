@@ -11,7 +11,7 @@ Give the prompt below to your agent. Use the same prompt to install, update, or 
 replaces any earlier copy, so every run ends in the same state.
 
 The `validate-review`, `fix-review`, and `merge-review` skills run `python3 scripts/triage.py`,
-which needs Python 3.11 or later.
+and `write-plan` runs `python3 scripts/check-plan.py`. Both scripts need Python 3.11 or later.
 
 Earlier versions of this prompt installed `skills/` from `main`. Some skill files on `main` now hold
 empty markers in place of shared text. Run the current prompt to switch to `dist`, which holds the
@@ -61,7 +61,7 @@ The hooks add these guides to the context at the start of every session and ever
 | `merge-review` | Merge findings from another review into a `deep-review` report. |
 | `validate-review` | Validate the issues in a review and record the verdicts. |
 | `write-adr` | Record an architecture decision as a numbered, indexed ADR. |
-| `write-plan` | Write a self-executing implementation plan. |
+| `write-plan` | Write an implementation plan in dependency tiers, with concrete tests. |
 | `write-skill` | Write a new skill. |
 | `write-spec` | Write a spec. |
 
