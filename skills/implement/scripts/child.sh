@@ -26,5 +26,7 @@ cd "$1" || {
 }
 
 # Without stdin from /dev/null, claude -p waits 3 seconds for input and prints a warning.
-claude -p "$4" --output-format json --add-dir "$work_dir" \
+# claude -p 2.1.341 stops background subagents 10 minutes after its last turn, which cut off
+# deep-review's reviewers before they wrote report.md. A ceiling of 0 waits for them.
+CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p "$4" --output-format json --add-dir "$work_dir" \
   > "$work_dir/logs/$3.json" 2> "$work_dir/logs/$3.err" < /dev/null

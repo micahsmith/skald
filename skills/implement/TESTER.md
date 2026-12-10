@@ -31,8 +31,9 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 ## Method
 
 1. Read the tier's tests in `PLAN_FILE` whose **Kind.** is `automated`.
-2. Write one test for each. Each test names its plan test ID, such as `T2`, in its name or in a
-   comment. Use the fixture that the entry's **Setup.** names.
+2. Write one test for each. In a comment or docstring of each test, write its plan test ID as the
+   plan writes it, such as `# T2`, because a test name may change the ID's case. Use the fixture
+   that the entry's **Setup.** names.
 3. You MAY add cases. Mark each added case `added`, and cite the plan test or criterion it extends,
    as in `added: extends T2`.
 4. Run the tests you wrote with one command in the `SUBSET` form. Fix errors in the test files

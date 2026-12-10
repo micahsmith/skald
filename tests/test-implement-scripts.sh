@@ -1,4 +1,4 @@
-# Tests for the shell scripts of the implement skill.
+# Tests for the shell scripts and the briefs of the implement skill.
 
 # Keeps __pycache__ out of skills/, which the build copies to the dist branch.
 export PYTHONDONTWRITEBYTECODE=1
@@ -149,9 +149,37 @@ test_child_passes_the_prompt_unchanged() {
   assert_eq "$prompt" "$(sed -n 3p "$SANDBOX/rec")"
 }
 
+# claude -p stops background subagents 10 minutes after its last turn, which cut off deep-review's
+# reviewers in the end-to-end run. child.sh lifts that ceiling, even when the caller set one.
+test_child_lets_background_tasks_finish() {
+  setup_scripts
+  rm "$SANDBOX/bin/claude"
+  cat > "$SANDBOX/bin/claude" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS-unset}" > "$CEILING_FILE"
+EOF2
+  chmod +x "$SANDBOX/bin/claude"
+  CEILING_FILE=$SANDBOX/ceiling CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=600000 \
+    child_sh "$WT" "$WD" t1-implementation-review '/x a b'
+  assert_status 0
+  assert_eq 0 "$(cat "$SANDBOX/ceiling")"
+}
+
 test_child_usage_exits_2() {
   setup_scripts
   child_sh "$WT" "$WD" t1-implementation-review
   assert_status 2
   assert_contains "$stderr" child.sh
+}
+
+# The end-to-end check of AC-34 finds plan test IDs with git grep -w, which a name such as
+# test_t2_counts does not match.
+test_tester_brief_asks_for_the_plan_id_in_a_comment() {
+  local brief
+  brief=$(tr '\n' ' ' < "$REPO/skills/implement/TESTER.md" | tr -s ' ')
+  assert_contains "$brief" \
+    'In a comment or docstring of each test, write its plan test ID as the plan writes it'
+  case $brief in
+    *'in its name or'*) fail "TESTER.md lets a test name alone carry the plan test ID" ;;
+  esac
 }
