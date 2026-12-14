@@ -1,8 +1,5 @@
 # Tests for the validate, ingest, and summary commands of skills/validate-review/scripts/triage.py.
 
-# Keeps __pycache__ out of skills/, which the build copies to the dist branch.
-export PYTHONDONTWRITEBYTECODE=1
-
 TRIAGE="skills/validate-review/scripts/triage.py"
 . "$REPO/tests/review-helpers.sh"
 VALIDATOR="$REPO/skills/validate-review/VALIDATOR.md"

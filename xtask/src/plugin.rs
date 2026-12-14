@@ -9,6 +9,7 @@ use crate::{Block, Error, Ignored, PLUGIN_DIRS, is_markdown, markers, read_block
 
 const PLUGIN_JSON: &str = ".claude-plugin/plugin.json";
 const DEFAULT_OUT: &str = "target/plugin";
+const SHARED_SCRIPTS: &str = "shared-scripts";
 
 /// Copies the plugin in `root` into `out`, or into `root/target/plugin` when `out` is `None`, and
 /// fills each marker pair in its `.md` files from `root/shared-blocks`. `out` MUST be absolute,
@@ -134,15 +135,34 @@ fn check_plugin_json(root: &Path) -> Result<(), Error> {
 }
 
 /// Returns one line for each link under `hooks/` and `skills/` that is missing its target or
-/// resolves outside those two folders. Fails when `hooks/` or `skills/` is missing.
+/// resolves outside `hooks/`, `skills/`, and `shared-scripts/`. Fails when `hooks/` or `skills/`
+/// is missing. A missing `shared-scripts/` is allowed.
 pub(crate) fn check_links(root: &Path) -> Result<Vec<String>, Error> {
     let mut bases = Vec::new();
     for top in PLUGIN_DIRS {
         bases.push(fs::canonicalize(root.join(top)).map_err(|err| Error::io(Path::new(top), err))?);
     }
+    match fs::symlink_metadata(root.join(SHARED_SCRIPTS)) {
+        Ok(meta) if meta.is_symlink() => {
+            return Ok(vec![format!("{SHARED_SCRIPTS}: the folder is a link")]);
+        }
+        Ok(_) => bases.push(
+            fs::canonicalize(root.join(SHARED_SCRIPTS))
+                .map_err(|err| Error::io(Path::new(SHARED_SCRIPTS), err))?,
+        ),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(Error::io(Path::new(SHARED_SCRIPTS), err)),
+    }
+    let mut folders: Vec<String> = PLUGIN_DIRS
+        .iter()
+        .chain([&SHARED_SCRIPTS])
+        .map(|name| format!("{name}/"))
+        .collect();
+    let last = folders.pop().unwrap_or_default();
+    let folders = format!("{}, and {last}", folders.join(", "));
     let mut problems = Vec::new();
     for top in PLUGIN_DIRS {
-        check_links_under(root, Path::new(top), &bases, &mut problems)?;
+        check_links_under(root, Path::new(top), &bases, &folders, &mut problems)?;
     }
     Ok(problems)
 }
@@ -151,6 +171,7 @@ fn check_links_under(
     root: &Path,
     rel: &Path,
     bases: &[PathBuf],
+    folders: &str,
     problems: &mut Vec<String>,
 ) -> Result<(), Error> {
     let path = root.join(rel);
@@ -166,14 +187,13 @@ fn check_links_under(
             .any(|base| target != *base && target.starts_with(base))
         {
             problems.push(format!(
-                "{}: the link target is outside {}",
-                rel.display(),
-                PLUGIN_DIRS.map(|top| format!("{top}/")).join(" and ")
+                "{}: the link target is outside {folders}",
+                rel.display()
             ));
         }
     } else if meta.is_dir() {
         for name in sorted_names(&path, rel)? {
-            check_links_under(root, &rel.join(name), bases, problems)?;
+            check_links_under(root, &rel.join(name), bases, folders, problems)?;
         }
     }
     Ok(())

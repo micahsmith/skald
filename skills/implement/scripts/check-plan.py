@@ -1,0 +1,1 @@
+../../write-plan/scripts/check-plan.py

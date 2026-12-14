@@ -1,9 +1,6 @@
 # Tests for the fix, set, start, ingest, and summary commands of triage.py, through the symlink in
 # skills/fix-review/scripts.
 
-# Keeps __pycache__ out of skills/, which the build copies to the dist branch.
-export PYTHONDONTWRITEBYTECODE=1
-
 TRIAGE="skills/fix-review/scripts/triage.py"
 . "$REPO/tests/review-helpers.sh"
 TABLE='| ID | Title | Severity | Decision | Status | Files Touched | Note |
@@ -151,7 +148,7 @@ test_dash_deviation_reads_as_no() {
   assert_eq queued "$(D=scratch/reviews/02-copy status_of LOG-3)"
 }
 
-test_parts_hold_exactly_the_fr25_rows() {
+test_parts_hold_exactly_the_documented_rows() {
   fix_default
   run triage set "$D" LOG-2 status=blocked reason=x
   assert_status 0

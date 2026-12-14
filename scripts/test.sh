@@ -23,6 +23,8 @@ run_test() {
   SANDBOX=$(cd "$1" && pwd -P) || exit 1
   cd "$SANDBOX" || exit 1
   export SANDBOX HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX/.config"
+  # Keeps __pycache__ out of skills/, so that the working tree stays clean.
+  export PYTHONDONTWRITEBYTECODE=1
   export GIT_CONFIG_GLOBAL="$SANDBOX/.gitconfig" GIT_CONFIG_NOSYSTEM=1
   printf '[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n' \
     > "$SANDBOX/.gitconfig"

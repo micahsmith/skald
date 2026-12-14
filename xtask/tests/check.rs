@@ -11,9 +11,9 @@ use std::process::Command;
 use common::{git_init, link, read, workspace_root, write};
 use tempfile::TempDir;
 
-/// Copies `skills/`, `hooks/`, and `shared-blocks/` of the workspace into `<tmp>/src`, and
-/// returns that path. The copy leaves out files that git ignores and keeps symlinks, because a
-/// copied link target would count as a duplicate file.
+/// Copies `skills/`, `hooks/`, `shared-blocks/`, and `shared-scripts/` of the workspace into
+/// `<tmp>/src`, and returns that path. The copy leaves out files that git ignores and keeps
+/// symlinks, because a copied link target would count as a duplicate file.
 fn copy_source(tmp: &Path) -> PathBuf {
     let src = tmp.join("src");
     let listed = Command::new("git")
@@ -27,6 +27,7 @@ fn copy_source(tmp: &Path) -> PathBuf {
             "skills",
             "hooks",
             "shared-blocks",
+            "shared-scripts",
         ])
         .current_dir(workspace_root())
         .output()
@@ -397,7 +398,7 @@ fn link_outside_plugin_folders_yields_a_problem() {
 
     assert_eq!(
         check(&src),
-        vec!["skills/handoff/OUT.md: the link target is outside hooks/ and skills/".to_string()]
+        vec!["skills/handoff/OUT.md: the link target is outside hooks/, skills/, and shared-scripts/".to_string()]
     );
 }
 

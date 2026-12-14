@@ -26,7 +26,8 @@ The caller MAY also give these options, as flags or in plain language. Pass each
 script as the same flag:
 
 - `--work-dir <dir>`: the folder that holds the spec, the plan, and the reviews of the work.
-- `--spec <file>` and `--plan <file>`: the spec and the plan of the change.
+- `--spec <file>` and `--plan <file>`: the spec and the plan of the change. Pass `--spec none` when
+  the change has no spec, so that the script does not look for one.
 - `--label <label>`: the name of the review directory after its number.
 
 Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is offline.
@@ -65,8 +66,9 @@ branch in that list. If the user agrees, run the `CLEANUP` command if there is o
 
 ### 2. First Pass Summary
 
-Spawn one subagent with the diffstat and the changed-file list. It SHOULD run on a small model when
-the harness can choose one. It writes a 3-6 sentence plain-language summary of the changes.
+Spawn one subagent with the diffstat and the changed-file list. It SHOULD run on a small model (such as
+Haiku) when the harness can choose one. It writes a 3-6 sentence plain-language summary of the
+changes.
 
 ### 3. Parallel Fan-Out
 

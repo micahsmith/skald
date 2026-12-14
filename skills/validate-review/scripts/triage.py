@@ -52,8 +52,10 @@ return file was kept.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 if sys.version_info < (3, 11):
     major, minor, micro = sys.version_info[:3]
@@ -93,6 +95,12 @@ def die(message):
 
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
+FENCE_OPEN = re.compile(r"[ \t]*(`{3,}|~{3,})")
+FENCE_CLOSE = re.compile(r"[ \t]*(`{3,}|~{3,})[ \t\r]*")
+RETURN_FENCE = re.compile(r"[ \t]*(```|~~~)")
+RETURN_KEY = re.compile(r"([A-Z]+):")
+HEADING = re.compile(r"#+ ")
 
 
 def trim(s):
@@ -143,8 +151,6 @@ def save(path, data, old):
     """Writes data to path, unless data equals old. Returns whether it wrote."""
     if data == old:
         return False
-    import shutil
-    import tempfile
     folder = os.path.dirname(path) or "."
     try:
         fd, tmp = tempfile.mkstemp(prefix=f"{os.path.basename(path)}.", dir=folder)
@@ -177,7 +183,7 @@ def split_row(line):
         line = line[1:]
     if len(line) > 1 and line.endswith("|") and line[-2] != "\\":
         line = line[:-1]
-    return [trim(cell) for cell in re.split(r"(?<!\\)\|", line)]
+    return [trim(cell) for cell in CELL_SEPARATOR.split(line)]
 
 
 def normalize_paths(value):
@@ -249,7 +255,7 @@ def recommended_letter(text):
 
 
 def fence_opens(line):
-    m = re.match(r"[ \t]*(`{3,}|~{3,})", line)
+    m = FENCE_OPEN.match(line)
     if not m:
         return None
     char = line[m.start(1)]
@@ -259,7 +265,7 @@ def fence_opens(line):
 
 
 def fence_closes(line, fence):
-    m = re.fullmatch(r"[ \t]*(`{3,}|~{3,})[ \t\r]*", line)
+    m = FENCE_CLOSE.fullmatch(line)
     if not m:
         return False
     char, indent, length = fence
@@ -292,9 +298,9 @@ class Return:
         self.blocks = []
         key = None
         for line in split_lines(read_text(path)):
-            if re.match(r"[ \t]*(```|~~~)", line):
+            if RETURN_FENCE.match(line):
                 continue
-            m = re.match(r"([A-Z]+):", line)
+            m = RETURN_KEY.match(line)
             if m:
                 if m.group(1) not in RETURN_KEYS:
                     self.reject(f"unknown key {m.group(1)}: in the return block. "
@@ -349,7 +355,7 @@ class Report:
             fence = fence_opens(line)
             if fence:
                 continue
-            m = re.match(r"#+ ", line)
+            m = HEADING.match(line)
             if m:
                 level = m.end() - 1
                 if level > 1:
@@ -571,8 +577,10 @@ class Table:
     def render(self):
         divider = "|" + " --- |" * len(self.COLUMNS)
         out = [self.HEADER, divider] + [row.text() for row in self.rows]
-        order = [row.anchor() for row in self.rows if row.anchor() in self.entries]
-        order += [anchor for anchor in self.entries if anchor not in order]
+        anchors = [row.anchor() for row in self.rows]
+        order = [anchor for anchor in anchors if anchor in self.entries]
+        seen = set(order)
+        order += [anchor for anchor in self.entries if anchor not in seen]
         for anchor in order:
             out += ["", f'<a id="{anchor}"></a>'] + self.entries[anchor]
         return "".join(f"{line}\n" for line in out).encode("utf-8", ERRORS)
@@ -914,15 +922,17 @@ class Fixes(Table):
         running = [row for row in self.rows if row.cells["status"] == "in-progress"]
         busy = set()
         for row in running:
-            if not row_files(row):
+            files = row_files(row)
+            if not files:
                 return []
-            busy |= row_files(row)
+            busy |= files
         chosen = []
         for unit in self.queued_units(validation):
             if len(chosen) == free:
                 break
-            files = set().union(*(row_files(row) for row in unit))
-            if any(not row_files(row) for row in unit):
+            row_sets = [row_files(row) for row in unit]
+            files = set().union(*row_sets)
+            if not all(row_sets):
                 if not running and not chosen:
                     chosen.append(unit)
                     break

@@ -71,9 +71,9 @@ output of `date +%F`.
 ### Splitting
 
 The default SHOULD be a single file. If the spec grows very large (>1500 lines), extract
-self-contained appendices (contract details, schemas, or acceptance criteria) into sibling files
-that the primary spec references. Use `spec-<date>-<content>.md`. Do not pre-split into per-task
-files.
+self-contained appendices (contract details or schemas) into sibling files that the primary spec
+references. Use `spec-<date>-<content>.md`. The Acceptance Criteria section MUST stay in the
+primary spec. Do not pre-split into per-task files.
 
 ## Self-Review
 

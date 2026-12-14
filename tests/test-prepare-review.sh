@@ -83,6 +83,15 @@ test_numbers_08_and_09_give_10() {
   assert_dir "$W/reviews/10-c"
 }
 
+test_dated_document_does_not_shift_the_number() {
+  setup_repo
+  mkdir -p "$W/reviews"
+  touch "$W/reviews/2025-03-01-design-review.md"
+  run prep --work-dir "$W" --label d
+  assert_status 0
+  assert_dir "$W/reviews/01-d"
+}
+
 test_parallel_runs_get_distinct_numbers() {
   setup_repo
   pids=""
@@ -175,6 +184,23 @@ test_header_has_the_fixed_shape() {
 - **Plan:** none" "$(header)"
 }
 
+test_header_is_read_by_triage() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md" "$W/plan-2026-12-08.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  review_dir=$(value REVIEW_DIR)
+  {
+    header
+    printf '\n## Summary\n\nText.\n\n## Issues\n\n### [DES-1] Title\n- **Severity:** Suggestion\n'
+    printf -- '- **Confidence:** High\n- **Location:** `a.txt:1`\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n'
+  } > "$review_dir/report.md"
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" validate "$review_dir"
+  assert_status 0
+  assert_contains "$stdout" "SPEC=$W/spec-2026-12-08.md"
+  assert_contains "$stdout" "PLAN=$W/plan-2026-12-08.md"
+}
+
 test_header_paths_resolve_from_a_worktree() {
   setup_repo
   touch "$W/spec-2026-12-08.md"
@@ -214,6 +240,16 @@ test_no_spec_gives_none() {
   assert_status 0
   assert_contains "$(header)" '- **Spec:** none'
   assert_contains "$(header)" '- **Plan:** none'
+}
+
+test_spec_none_skips_spec_discovery() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md" "$W/plan-2026-12-08.md"
+  run prep --work-dir "$W" --spec none
+  assert_status 0
+  assert_eq none "$(value SPEC_PATH)"
+  assert_contains "$(header)" '- **Spec:** none'
+  assert_contains "$(header)" '- **Plan:** `../../plan-2026-12-08.md`'
 }
 
 test_spec_alone_sets_the_work_dir() {

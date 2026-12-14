@@ -1,7 +1,6 @@
 # Tests for check-plan.py of the write-plan skill.
 
-# Keeps __pycache__ out of skills/, which the build copies to the dist branch.
-export PYTHONDONTWRITEBYTECODE=1
+. "$REPO/tests/plan-helpers.sh"
 
 P=plan-2026-12-08.md
 S=spec-2026-12-08.md
@@ -23,43 +22,7 @@ base_pair() {
 # of the spec, which it deletes.
 nospec_pair() {
   base_pair
-  rewrite "$P" awk '
-    FNR == NR { if (/^- \*\*AC-[0-9]+\.\*\*/) criteria = criteria $0 "\n"; next }
-    /^\*\*Spec\.\*\*/ { $0 = "**Spec.** None" }
-    /^## Tier 1:/ { printf "## Acceptance Criteria\n\n%s\n", criteria }
-    1
-  ' "$S"
-  rm "$S"
-}
-
-# Moves each tier section of P into its own tier file, under a title, and leaves P as the index:
-# the lines before ## Tier 1:, then a ## Tier Files section that links each tier file.
-split_plan() {
-  local n
-  for n in 1 2 3; do
-    {
-      printf '# Plan: Word stats, tier %s\n\n' "$n"
-      awk -v heading="## Tier $n:" '/^##? / { on = index($0, heading) == 1 } on' "$P"
-    } > "${P%.md}-t$n.md"
-  done
-  rewrite "$P" awk '/^## Tier 1:/ { exit } 1'
-  printf '## Tier Files\n\n' >> "$P"
-  for n in 1 2 3; do
-    printf -- '- [Tier %s](%s)\n' "$n" "${P%.md}-t$n.md" >> "$P"
-  done
-}
-
-# A python3 run with PYTHONPATH="$SANDBOX/py310" then sees Python 3.10.0.
-old_python() {
-  mkdir -p "$SANDBOX/py310"
-  printf 'import sys\nsys.version_info = (3, 10, 0)\n' > "$SANDBOX/py310/sitecustomize.py"
-}
-
-# Runs the command given after $1 with $1 as its last argument, and writes its output back to $1.
-rewrite() {
-  local file=$1
-  shift
-  "$@" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+  nospec_plan "$P" "$S"
 }
 
 # Prints the number of the $3-th line (default 1) of file $1 that contains $2 as a fixed string.
@@ -212,7 +175,7 @@ test_title_must_be_a_plan_heading() {
 
 test_missing_header_line_is_reported() {
   local marker label
-  for marker in '**Goal.**' '**Spec.**' '**Start branch:**'; do
+  for marker in '**Goal.**' '**Spec.**' '**Start branch.**'; do
     base_pair
     rewrite "$P" awk -v m="$marker" 'index($0, m) != 1'
     check_plan "$P"
@@ -345,7 +308,7 @@ test_fixtures_none_line_passes() {
   rewrite "$P" awk '{ print } $0 == "### Fixtures" && ++n == 3 { print ""; print "None." }'
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_fenced_lines_are_ignored() {
@@ -358,7 +321,7 @@ test_fenced_lines_are_ignored() {
   '
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_duplicate_test_id_is_reported() {
@@ -383,7 +346,7 @@ test_id_gaps_pass() {
   set_field "$P" T6 Cites "AC-6, U9"
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_missing_test_field_is_reported() {
@@ -450,7 +413,7 @@ test_every_valid_kind_passes() {
     set_field "$P" T6 Kind "$kind"
     check_plan "$P"
     assert_status 0
-    assert_eq "" "$stdout"
+    assert_no_output
   done
 }
 
@@ -515,7 +478,7 @@ test_test_citing_two_tiers_sits_in_the_later() {
   set_field "$P" T4 Cites "AC-4, U1, U4"
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_acceptance_test_gets_no_placement_check() {
@@ -523,7 +486,7 @@ test_acceptance_test_gets_no_placement_check() {
   set_field "$P" T4 Cites "AC-4"
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_setup_names_a_later_fixture() {
@@ -593,7 +556,7 @@ test_spec_criteria_need_no_section() {
   rewrite "$S" sed 's/^## 6\. Acceptance Criteria$/## 6. Checks/'
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_spec_criteria_count_anywhere() {
@@ -612,7 +575,7 @@ test_fenced_criterion_is_ignored() {
   '
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_spec_link_resolves_from_the_plan_folder() {
@@ -653,7 +616,7 @@ test_plan_without_spec_passes() {
   nospec_pair
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_plan_without_spec_uses_its_own_criteria() {
@@ -682,7 +645,7 @@ test_plan_criteria_without_labels() {
 
 test_split_plan_passes() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   check_plan "$P"
   assert_status 0
   assert_no_output
@@ -690,15 +653,15 @@ test_split_plan_passes() {
 
 test_split_plan_without_spec_passes() {
   nospec_pair
-  split_plan
+  split_plan "$P" 3
   check_plan "$P"
   assert_status 0
-  assert_eq "" "$stdout"
+  assert_no_output
 }
 
 test_duplicate_across_tier_files_names_the_second() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   rewrite "$t3" sed 's/^#### T5\./#### T2./'
   check_plan "$P"
   assert_status 1
@@ -707,7 +670,7 @@ test_duplicate_across_tier_files_names_the_second() {
 
 test_tier_file_lines_count_from_its_own_start() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   set_field "$t2" T3 Kind manual
   check_plan "$P"
   assert_status 1
@@ -716,7 +679,7 @@ test_tier_file_lines_count_from_its_own_start() {
 
 test_checks_span_tier_files() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   set_field "$t1" T1 Setup "F1 and F2."
   check_plan "$P"
   assert_status 1
@@ -725,7 +688,7 @@ test_checks_span_tier_files() {
 
 test_missing_tier_file_is_reported() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   rm "$t2"
   check_plan "$P"
   assert_status 1
@@ -734,7 +697,7 @@ test_missing_tier_file_is_reported() {
 
 test_tier_file_heading_disagrees_with_its_name() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   rewrite "$t2" sed 's/^## Tier 2:/## Tier 3:/'
   check_plan "$P"
   assert_status 1
@@ -743,7 +706,7 @@ test_tier_file_heading_disagrees_with_its_name() {
 
 test_tier_file_with_two_tiers_is_reported() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   { echo; awk '/^## Tier 3:/ { on = 1 } on' "$t3"; } >> "$t2"
   rm "$t3"
   rewrite "$P" awk -v link="($t3)" 'index($0, link) == 0'
@@ -755,7 +718,7 @@ test_tier_file_with_two_tiers_is_reported() {
 test_tier_file_name_disagrees_with_its_position() {
   local t4=plan-2026-12-08-t4.md
   base_pair
-  split_plan
+  split_plan "$P" 3
   mv "$t3" "$t4"
   rewrite "$P" sed "s/($t3)/($t4)/"
   check_plan "$P"
@@ -765,7 +728,7 @@ test_tier_file_name_disagrees_with_its_position() {
 
 test_index_tier_section_is_reported() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   printf '\n## Tier 4: Extra\n' >> "$P"
   check_plan "$P"
   assert_status 1
@@ -774,7 +737,7 @@ test_index_tier_section_is_reported() {
 
 test_lines_sort_by_file_then_line() {
   base_pair
-  split_plan
+  split_plan "$P" 3
   set_field "$t3" T5 Kind manual
   set_field "$t3" T4 Kind manual
   set_field "$t1" T1 Kind manual
