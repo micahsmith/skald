@@ -16,7 +16,8 @@ set -euo pipefail
 #              Spec and plan of the change. Each defaults to the newest
 #              spec-YYYY-MM-DD.md or plan-YYYY-MM-DD.md in the work directory.
 #              Without --work-dir, the folder of --spec, then of --plan, is the
-#              work directory.
+#              work directory. --spec none means the change has no spec, so the
+#              script looks for none.
 #   --base     Base directory when there is no work directory.
 #
 # The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
@@ -37,6 +38,7 @@ LABEL=""
 LABEL_GIVEN=0
 WORK_ARG=""
 SPEC_ARG=""
+NO_SPEC=0
 PLAN_ARG=""
 BASE_DIR_ARG=""
 positional=()
@@ -59,6 +61,11 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$SPEC_ARG" = none ]; then
+  NO_SPEC=1
+  SPEC_ARG=""
+fi
 
 TARGET_GIVEN=0
 [ -n "${positional[0]:-}" ] && TARGET_GIVEN=1
@@ -84,8 +91,8 @@ fi
 [ -z "$BASE_DIR_ARG" ] || [ -d "$BASE_DIR_ARG" ] ||
   die "base directory '$BASE_DIR_ARG' not found" "Pass an existing directory to --base"
 
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
-  echo "ERROR: not inside a git repository. Run the script from the repository under review." >&2; exit 1; }
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
+  die "not inside a git repository" "Run the script from the repository under review"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 
@@ -104,15 +111,15 @@ resolve_base() {
 }
 
 BASE="$(resolve_base)"
-[ -n "$BASE" ] || {
-  echo "ERROR: no main or master branch found. Pass BASE as the second argument." >&2; exit 1; }
-git rev-parse --verify --quiet "$BASE" >/dev/null || {
-  echo "ERROR: base ref '$BASE' not found. Check the name, or fetch the branch." >&2; exit 1; }
-git rev-parse --verify --quiet "$TARGET" >/dev/null || {
-  echo "ERROR: target ref '$TARGET' not found. Check the name, or fetch the branch." >&2; exit 1; }
+[ -n "$BASE" ] ||
+  die "no main or master branch found" "Pass BASE as the second argument"
+git rev-parse --verify --quiet "$BASE" >/dev/null ||
+  die "base ref '$BASE' not found" "Check the name, or fetch the branch"
+git rev-parse --verify --quiet "$TARGET" >/dev/null ||
+  die "target ref '$TARGET' not found" "Check the name, or fetch the branch"
 
-MERGE_BASE="$(git merge-base "$BASE" "$TARGET")" || {
-  echo "ERROR: '$BASE' and '$TARGET' share no common ancestor. Pass a BASE that shares history with TARGET." >&2; exit 1; }
+MERGE_BASE="$(git merge-base "$BASE" "$TARGET")" ||
+  die "'$BASE' and '$TARGET' share no common ancestor" "Pass a BASE that shares history with TARGET"
 
 TARGET_SHA="$(git rev-parse "$TARGET")"
 HEAD_SHA="$(git rev-parse HEAD)"
@@ -169,7 +176,7 @@ elif [ -n "$PLAN_ARG" ]; then
   WORK_DIR="${PLAN_PATH%/*}"
 fi
 if [ -n "$WORK_DIR" ]; then
-  [ -n "$SPEC_ARG" ] || SPEC_PATH="$(newest_dated spec)"
+  [ -n "$SPEC_ARG" ] || [ "$NO_SPEC" -eq 1 ] || SPEC_PATH="$(newest_dated spec)"
   [ -n "$PLAN_ARG" ] || PLAN_PATH="$(newest_dated plan)"
 fi
 
@@ -187,7 +194,9 @@ for entry in "$FOLDER"/*; do
   num="${name%%[!0-9]*}"
   [ -n "$num" ] || continue
   case "${name#"$num"}" in
-    -*|.claim) [ "$((10#$num))" -lt "$n" ] || n="$((10#$num))" ;;
+    -*) [ -d "$entry" ] || continue
+        [ "$((10#$num))" -lt "$n" ] || n="$((10#$num))" ;;
+    .claim) [ "$((10#$num))" -lt "$n" ] || n="$((10#$num))" ;;
   esac
 done
 n=$((n + 1))

@@ -34,4 +34,5 @@
 ### [STY-5] Unsorted imports
 - Changed: `wordstats/__main__.py`
 - Tests: `python3 -m unittest tests.b` — passed
+- Tests: `grep -c 'a\|b' log.txt` — passed
 - Note: Changed wordstats/__main__.py as the report proposes.

@@ -142,14 +142,27 @@ pub(crate) fn check_links(root: &Path) -> Result<Vec<String>, Error> {
     for top in PLUGIN_DIRS {
         bases.push(fs::canonicalize(root.join(top)).map_err(|err| Error::io(Path::new(top), err))?);
     }
-    match fs::canonicalize(root.join(SHARED_SCRIPTS)) {
-        Ok(base) => bases.push(base),
+    match fs::symlink_metadata(root.join(SHARED_SCRIPTS)) {
+        Ok(meta) if meta.is_symlink() => {
+            return Ok(vec![format!("{SHARED_SCRIPTS}: the folder is a link")]);
+        }
+        Ok(_) => bases.push(
+            fs::canonicalize(root.join(SHARED_SCRIPTS))
+                .map_err(|err| Error::io(Path::new(SHARED_SCRIPTS), err))?,
+        ),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(Error::io(Path::new(SHARED_SCRIPTS), err)),
     }
+    let mut folders: Vec<String> = PLUGIN_DIRS
+        .iter()
+        .chain([&SHARED_SCRIPTS])
+        .map(|name| format!("{name}/"))
+        .collect();
+    let last = folders.pop().unwrap_or_default();
+    let folders = format!("{}, and {last}", folders.join(", "));
     let mut problems = Vec::new();
     for top in PLUGIN_DIRS {
-        check_links_under(root, Path::new(top), &bases, &mut problems)?;
+        check_links_under(root, Path::new(top), &bases, &folders, &mut problems)?;
     }
     Ok(problems)
 }
@@ -158,6 +171,7 @@ fn check_links_under(
     root: &Path,
     rel: &Path,
     bases: &[PathBuf],
+    folders: &str,
     problems: &mut Vec<String>,
 ) -> Result<(), Error> {
     let path = root.join(rel);
@@ -173,13 +187,13 @@ fn check_links_under(
             .any(|base| target != *base && target.starts_with(base))
         {
             problems.push(format!(
-                "{}: the link target is outside hooks/, skills/, and shared-scripts/",
+                "{}: the link target is outside {folders}",
                 rel.display()
             ));
         }
     } else if meta.is_dir() {
         for name in sorted_names(&path, rel)? {
-            check_links_under(root, &rel.join(name), bases, problems)?;
+            check_links_under(root, &rel.join(name), bases, folders, problems)?;
         }
     }
     Ok(())

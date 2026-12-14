@@ -1,9 +1,6 @@
 # Tests for status.md, which triage.py renders from report.md, validation.md, and fixes.md, and for
 # the issues that merge-review adds to report.md.
 
-# Keeps __pycache__ out of skills/, which the build copies to the dist branch.
-export PYTHONDONTWRITEBYTECODE=1
-
 TRIAGE="skills/validate-review/scripts/triage.py"
 . "$REPO/tests/review-helpers.sh"
 GOLDEN="$REPO/tests/fixtures/review-session"

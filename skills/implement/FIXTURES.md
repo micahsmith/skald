@@ -25,7 +25,8 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 - You MUST NOT commit, stage, stash, or switch branches, because `run.py` makes every commit. Leave
   your changes in the worktree.
 - You MAY read the implementation, and you MAY add private helpers.
-- A fixture covers only setup that the public interface cannot do, and is general enough to reuse.
+- A fixture covers only setup that the public interface cannot do, and takes as an input each value
+  that differs between the tests that use it.
 
 ## Method
 

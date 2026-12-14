@@ -4,13 +4,13 @@
 # With --output-format json it prints one result event.
 set -u
 
-work_dir=
 format=
 previous=
+prompt=
 for arg in "$@"; do
   case $previous in
-    --add-dir) work_dir=$arg ;;
     --output-format) format=$arg ;;
+    -p) prompt=$arg ;;
   esac
   previous=$arg
 done
@@ -23,9 +23,10 @@ if [ -n "${FAKE_SLEEP:-}" ]; then
   [ -z "${FAKE_RECORD:-}" ] || : > "$FAKE_RECORD.done"
 fi
 
-token=$work_dir/logs/probe-token.txt
-if [ -z "${FAKE_NO_REPLY:-}" ] && [ -n "$work_dir" ] && [ -f "$token" ]; then
-  cp "$token" "$work_dir/logs/probe-reply.txt"
+# The probe prompt names the token file, and the reply file goes beside it.
+token=$(sed -n 's/^1\. Read the file \(.*\)\.$/\1/p' <<< "${prompt:-}")
+if [ -z "${FAKE_NO_REPLY:-}" ] && [ -n "$token" ] && [ -f "$token" ]; then
+  cp "$token" "$(dirname "$token")/probe-reply.txt"
 fi
 
 denials=

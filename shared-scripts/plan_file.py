@@ -20,14 +20,14 @@ CRITERIA_HEADING = re.compile(r"^## (?:[\d.]+\s+)?Acceptance Criteria\s*$")
 UNIT_ID = re.compile(r"\bU\d+\b")
 FIXTURE_ID = re.compile(r"\bF\d+\b")
 CRITERION_ID = re.compile(r"\bAC-\d+\b")
-HEADER_LABELS = (("Goal", "**Goal.**"), ("Spec", "**Spec.**"), ("Start branch", "**Start branch:**"))
+HEADER_LABELS = (("Goal", "**Goal.**"), ("Spec", "**Spec.**"), ("Start branch", "**Start branch.**"))
 FIELD_NAMES = {
     "U": ("Depends on", "What to build", "Interfaces"),
     "F": ("Sets up", "Inputs", "Returns"),
     "T": ("Cites", "Kind", "Setup", "Action", "Expected"),
 }
 FIELD_LINES = {
-    kind: re.compile(r"^- \*\*(%s)\.\*\*(.*)$" % "|".join(re.escape(name) for name in names))
+    kind: re.compile(rf"^- \*\*({'|'.join(re.escape(name) for name in names)})\.\*\*(.*)$")
     for kind, names in FIELD_NAMES.items()
 }
 
@@ -39,8 +39,10 @@ class Source:
     def __init__(self, name, rank, text):
         self.name = name
         self.rank = rank
-        self.lines = unfenced(text)
-        self.raw_lines = text.split("\n")[:len(self.lines)]
+        self.raw_lines = text.split("\n")
+        if self.raw_lines[-1] == "":
+            self.raw_lines.pop()
+        self.lines = unfenced(self.raw_lines)
 
 
 class Problems:
@@ -48,7 +50,7 @@ class Problems:
         self.found = []
 
     def add(self, source, line, message, ident=None):
-        prefix = "%s:%d: " % (source.name, line)
+        prefix = f"{source.name}:{line}: "
         if ident:
             prefix += ident + ": "
         self.found.append((source.rank, line, prefix + message))
@@ -104,6 +106,17 @@ class Entry:
         found = self.fields.get(name)
         return found if found and found.value.strip() else None
 
+    @property
+    def text(self):
+        """The heading and body lines, without trailing blank lines."""
+        return entry_text(self)
+
+    @property
+    def test_kind(self):
+        """The Kind of a test entry, or None for any other entry."""
+        kind = self.field("Kind")
+        return clean(kind.value) if self.kind == "T" and kind else None
+
 
 class Tier:
     def __init__(self, position, number, line, source, title):
@@ -117,25 +130,30 @@ class Tier:
 
     @property
     def ident(self):
-        return "Tier %d" % self.position
+        return f"Tier {self.position}"
+
+    @property
+    def fixtures_none(self):
+        """True when the tier holds no fixture entry, wherever the entry sits."""
+        return not any(entry.kind == "F" for entry in self.entries)
 
 
 def fail(message):
-    sys.stderr.write("ERROR: %s\n" % message)
+    sys.stderr.write(f"ERROR: {message}\n")
     sys.exit(2)
 
 
 def read_plan(path):
     if os.path.isdir(path):
-        fail("%s is a folder, not a plan file. Pass the path of a plan file." % path)
+        fail(f"{path} is a folder, not a plan file. Pass the path of a plan file.")
     try:
         with open(path, encoding="utf-8") as handle:
             return handle.read()
     except UnicodeDecodeError:
-        fail("cannot read the plan %s, because it is not UTF-8 text. Save it as UTF-8." % path)
+        fail(f"cannot read the plan {path}, because it is not UTF-8 text. Save it as UTF-8.")
     except OSError as err:
-        fail("cannot read the plan %s: %s. Pass the path of a plan file that exists."
-             % (path, err.strerror or err))
+        fail(f"cannot read the plan {path}: {err.strerror or err}. Pass the path of a plan file "
+             "that exists.")
 
 
 def ids_in(pattern, field):
@@ -143,10 +161,7 @@ def ids_in(pattern, field):
     return list(dict.fromkeys(pattern.findall(field.value))) if field else []
 
 
-def unfenced(text):
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
+def unfenced(lines):
     fenced = False
     result = []
     for line in lines:
@@ -217,7 +232,7 @@ def read_table(plan, end, problems):
             rows.append(TableRow(index + 1, int(first), units))
         else:
             problems.add(plan, index + 1,
-                         'the tier table row starts with "%s", which is not a whole number' % first)
+                         f'the tier table row starts with "{first}", which is not a whole number')
         index += 1
     return head, rows
 
@@ -300,8 +315,9 @@ def read_spec(plan, spec, rank, problems):
     name = linked_name(plan, LINK.match(value).group(1))
     source, reason = read_linked(name, rank)
     if source is None:
-        problems.add(plan, line, "cannot read the spec %s: %s. Link the spec by its path from the "
-                     "plan's folder" % (name, reason))
+        problems.add(plan, line, f"cannot read the spec {name}: {reason}. Link the spec by its "
+                                 "path from the "
+                     f"plan's folder")
     return source
 
 
@@ -320,32 +336,28 @@ def read_tier_files(plan, problems):
             seen.add(name)
             source, reason = read_linked(name, len(files) + 1)
             if source is None:
-                problems.add(plan, number, "cannot read the tier file %s: %s. Link each tier file "
-                             "by its path from the index's folder" % (name, reason))
+                problems.add(plan, number, f"cannot read the tier file {name}: {reason}. Link each "
+                                           "tier file "
+                             f"by its path from the index's folder")
             files.append((source, int(match.group(1))))
     return files
 
 
 class Plan:
-    """A plan as load returns it. spec_value is the Spec value, and spec is its link target, or None
-    when the value is None. table holds (tier number, line text) for each tier table row."""
+    """A plan as load returns it. spec_value is the Spec value. table holds (tier number, line text)
+    for each tier table row."""
 
-    def __init__(self, path, title, goal, spec_value, start_branch, table, tiers):
-        self.path = path
+    def __init__(self, title, goal, spec_value, start_branch, table, tiers):
         self.title = title
         self.goal = goal
         self.spec_value = spec_value
-        self.spec = None if spec_value == "None" else LINK.match(spec_value).group(1)
         self.start_branch = start_branch
         self.table = table
         self.tiers = tiers
 
 
 def load(path):
-    """Returns the Plan at path, for a plan on which check-plan.py exits 0. Each tier also gets
-    fixtures_none, which is True when its Fixtures section defines no entry. Each entry also gets
-    its text, the heading and body lines without trailing blank lines, and each test its Kind as
-    test_kind."""
+    """Returns the Plan at path, for a plan on which check-plan.py exits 0."""
     plan = Source(path, 0, read_plan(path))
     problems = Problems()
     end = header_end(plan)
@@ -360,18 +372,9 @@ def load(path):
         read_tiers(source, tiers)
     if not tier_files:
         read_tiers(plan, tiers)
-    for tier in tiers:
-        fixtures = [sub for sub in tier.subsections if sub.name == "Fixtures"]
-        tier.fixtures_none = not any(
-            line.startswith("#### ") for sub in fixtures for line in sub.lines
-        )
-        for entry in tier.entries:
-            entry.text = entry_text(entry)
-            kind = entry.field("Kind")
-            entry.test_kind = clean(kind.value) if entry.kind == "T" and kind else None
     title = plan.lines[0][len("# Plan: "):] if plan.lines and plan.lines[0] else ""
     table = [(row.tier, plan.lines[row.line - 1]) for row in rows]
-    return Plan(path, clean(title), header.get("Goal", ""), header.get("Spec", "None"),
+    return Plan(clean(title), header.get("Goal", ""), header.get("Spec", "None"),
                 header.get("Start branch", ""), table, tiers)
 
 

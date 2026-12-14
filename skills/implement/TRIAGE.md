@@ -47,8 +47,8 @@ use these:
    coordinator reruns them after you return.
 
 For an agent test, the input is `RECORD`, and no test command is rerun. Fix the code or the
-fixtures that make the observed result differ from the expected one. The performer runs the test
-again after you return.
+fixtures that make the observed result differ from the expected one. The coordinator then starts a
+fresh agent to run the test again after you return.
 
 Return `blocked`, with the cause in `REASON`, when a failure needs a decision that `PLAN_FILE` and
 `SPEC` leave open. Otherwise return `done`, even when a test still fails.

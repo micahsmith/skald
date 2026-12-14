@@ -8,6 +8,7 @@ tests agent reads the snapshot in place of the code.
 Your prompt holds the lines that `run.py next` printed. You use these:
 
 - `TIER`: the number of the last tier to cover;
+- `RANGE`: the commit range that tiers 1 to `TIER` built;
 - `OUTPUT`: the file to write;
 - `WORKTREE`: the tree to read.
 
@@ -23,8 +24,8 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 ## Method
 
 1. Find the files that tiers 1 to `TIER` changed. In `WORKTREE`, run
-   `git log --name-only --format=%s`. Take the files under each commit whose subject starts with
-   `t<k>-`, for each `k` from 1 to `TIER`.
+   `git log --name-only --format= RANGE`, with the value of `RANGE`. Take every file that the
+   output lists.
 2. Read those files. Their public interface is what other files, users, or programs call, run, or
    read: functions, classes, types, constants, commands with their options, and file formats.
 3. Write `OUTPUT` in Markdown, with one section per file, headed by its path relative to

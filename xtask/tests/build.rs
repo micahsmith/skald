@@ -392,6 +392,24 @@ fn link_beside_shared_scripts_fails() {
 }
 
 #[test]
+fn linked_shared_scripts_folder_fails() {
+    let tmp = TempDir::new().unwrap();
+    let root = minimal_source(tmp.path());
+    write(&tmp.path().join("outside/m.py"), "X = 1\n");
+    link("../outside", &root.join("shared-scripts"));
+    link(
+        "../../../shared-scripts/m.py",
+        &root.join("skills/a/scripts/m.py"),
+    );
+    let out = tmp.path().join("out");
+
+    let message = build_err(&root, Some(&out));
+
+    assert_contains(&message, &["shared-scripts", "the folder is a link"]);
+    assert!(is_missing(&out));
+}
+
+#[test]
 fn named_pipe_fails() {
     let tmp = TempDir::new().unwrap();
     let root = minimal_source(tmp.path());

@@ -96,7 +96,7 @@ the harness can choose one. It reports:
 ### 3. Fix
 
 Start the first fixers now, and keep the pool running through step 4. Run
-`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is 4 minus the fixers still
+`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus the fixers still
 running. `start` joins grouped `queued` rows into units, starts at most `<free>` units that share no
 file with a running unit, sets their rows to `in-progress`, and prints each started unit.
 

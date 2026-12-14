@@ -11,7 +11,7 @@ Your prompt holds the lines that `run.py next` printed. These four are your inpu
 - `SPEC`: the spec, or `none`;
 - `SUBSET`: the test command, in the form that runs a subset of the tests.
 
-`WORKTREE` is the tree to work in. On a retry, `ATTEMPT` is 2, and your prompt also holds the
+`WORKTREE` is the tree to work in. On a retry, `ATTEMPT` is above 1, and your prompt also holds the
 failure output and `TESTS`, the command that failed.
 
 ## Rules

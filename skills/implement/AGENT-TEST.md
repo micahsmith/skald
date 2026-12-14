@@ -12,17 +12,17 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 - `PLAN_FILE`: the plan file that holds the test;
 - `SPEC`: the spec, or `none`;
 - `OUTPUT`: the record to write;
-- `WORK_DIR`: its `interfaces/` folder holds the interface snapshots;
+- `INTERFACES`: the interface snapshots of tiers 1 to the test's tier, as paths joined with `, `;
 - `WORKTREE`: the tree to perform the test in.
 
 ## Rules
 
 - Read, change, and test files only in the worktree that your prompt names. The coordinator's folder
-  holds an older copy of every file. Read `PLAN_FILE`, `SPEC`, and the snapshots, and write
+  holds an older copy of every file. Read `PLAN_FILE`, `SPEC`, and `INTERFACES`, and write
   `OUTPUT`, at the paths in your prompt.
 - Partial work from an interrupted attempt may exist in the worktree: finish it or replace it.
 - You MUST NOT commit, stage, stash, or switch branches, because `run.py` makes every commit.
-- Read only `PLAN_FILE`, `SPEC`, the snapshots in `<WORK_DIR>/interfaces/`, and the fixtures and
+- Read only `PLAN_FILE`, `SPEC`, `INTERFACES`, and the fixtures and
   tests in the worktree.
 - You MUST NOT read implementation files. Use the code as the test's **Action.** states.
 - Remove every file that the setup and the action create in the worktree, because the next commit
@@ -42,7 +42,7 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 
    | Expected | Observed |
    | --- | --- |
-   | <the plan's Expected> | <what the performer saw> |
+   | <the plan's Expected> | <what you observed> |
 
    Result: pass | mismatch
    ```

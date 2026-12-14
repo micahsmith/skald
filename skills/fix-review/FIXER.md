@@ -70,5 +70,5 @@ NOTE: <two to four sentences: what changed and where, or why the issue is blocke
 Write `FILES: none` only when the fix was already present and you changed nothing.
 
 Write exactly one `TESTS` line, with one command that runs the tests of step 4. The `<command>`
-may be `none` when no test covers your fix. If your prompt forbids tests, still report the command
+MAY be `none` when no test covers your fix. If your prompt forbids tests, still report the command
 that covers your fix, with `not run (<reason>)`.

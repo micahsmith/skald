@@ -1,7 +1,6 @@
 # Tests for run.py of the implement skill.
 
-# Keeps __pycache__ out of skills/, which the build copies to the dist branch.
-export PYTHONDONTWRITEBYTECODE=1
+. "$REPO/tests/plan-helpers.sh"
 
 # The only place that names the script, so that a port of the script changes only this helper.
 run_py() {
@@ -39,33 +38,15 @@ new_run() {
 # criteria of the spec. The spec is not copied.
 nospec_run() {
   new_repo
-  rewrite "$WD/plan-2026-12-09.md" awk '
-    FNR == NR { if (/^- \*\*AC-[0-9]+\.\*\*/) criteria = criteria $0 "\n"; next }
-    /^\*\*Spec\.\*\*/ { $0 = "**Spec.** None" }
-    /^## Tier 1:/ { printf "## Acceptance Criteria\n\n%s\n", criteria }
-    1
-  ' "$WD/spec-2026-12-08.md"
-  rm "$WD/spec-2026-12-08.md"
+  nospec_plan "$WD/plan-2026-12-09.md" "$WD/spec-2026-12-08.md"
   run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
   assert_status 0
 }
 
-# new_run with the plan split into one tier file per tier. The index keeps the lines before
-# ## Tier 1:, then a ## Tier Files section that links each tier file.
+# new_run with the plan split into one tier file per tier.
 split_run() {
   new_repo
-  local plan=$WD/plan-2026-12-09.md n
-  for n in 1 2; do
-    {
-      printf '# Plan: Word stats, tier %s\n\n' "$n"
-      awk -v heading="## Tier $n:" '/^##? / { on = index($0, heading) == 1 } on' "$plan"
-    } > "$WD/plan-2026-12-09-t$n.md"
-  done
-  rewrite "$plan" awk '/^## Tier 1:/ { exit } 1'
-  printf '## Tier Files\n\n' >> "$plan"
-  for n in 1 2; do
-    printf -- '- [Tier %s](plan-2026-12-09-t%s.md)\n' "$n" "$n" >> "$plan"
-  done
+  split_plan "$WD/plan-2026-12-09.md" 2
   run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
   assert_status 0
 }
@@ -148,7 +129,7 @@ write_output() {
 # directory. A -validate or -fix child writes into the directory at the end of its PROMPT. A -fix
 # child also changes the worktree, unless FIX_CHANGE_<label> or FIX_CHANGE is 0.
 fake_review() {
-  local label name variant change dir last
+  local label name variant change dir last base
   label=${STEP%-*}
   name=$(printf '%s' "$label" | tr - _)
   variant=REVIEW_$name
@@ -159,9 +140,11 @@ fake_review() {
   dir=${dir##* }
   case $STEP in
     *-review)
-      mkdir -p "$WD/reviews"
-      last=$(ls "$WD/reviews" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p' | sort -n | tail -n 1)
-      dir=$WD/reviews/$(printf '%02d' $((10#${last:-0} + 1)))-$label
+      base=$WD/reviews
+      [ "${WD##*/}" != reviews ] || base=$WD
+      mkdir -p "$base"
+      last=$(ls "$base" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p' | sort -n | tail -n 1)
+      dir=$base/$(printf '%02d' $((10#${last:-0} + 1)))-$label
       mkdir "$dir"
       cp "$variant/report.md" "$dir/" ;;
     *-validate)
@@ -239,19 +222,6 @@ assert_no_branch() {
   fi
 }
 
-# A python3 run with PYTHONPATH="$SANDBOX/py310" then sees Python 3.10.0.
-old_python() {
-  mkdir -p "$SANDBOX/py310"
-  printf 'import sys\nsys.version_info = (3, 10, 0)\n' > "$SANDBOX/py310/sitecustomize.py"
-}
-
-# Runs the command given after $1 with $1 as its last argument, and writes its output back to $1.
-rewrite() {
-  local file=$1
-  shift
-  "$@" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
-}
-
 test_init_creates_branch_worktree_and_log() {
   new_repo plans/wordstats
   run_py init plans/wordstats/plan-2026-12-09.md feature/wordstats
@@ -269,7 +239,7 @@ test_init_creates_branch_worktree_and_log() {
   assert_contains "$log" '[plan-2026-12-09.md](plan-2026-12-09.md)'
   assert_contains "$log" '[spec-2026-12-08.md](spec-2026-12-08.md)'
   assert_contains "$log" \
-    "- **Branch:** \`feature/wordstats\` in \`worktree/\`, from \`main\` at \`$(git rev-parse --short main)\`"
+    "- **Branch:** \`feature/wordstats\` in \`worktree/\`, from \`main\` at \`$(git rev-parse main)\`"
   assert_contains "$log" '- **Status:** running'
   assert_eq "$(printf '%s\n' header t1-table t2-table t1-U1 t1-U2 t1-F1 t1-T1 t1-T2 t1-T3 t2-U3 \
     t2-T4 t2-T5 | sort)" "$(hash_keys | sort)"
@@ -298,6 +268,24 @@ test_init_refuses_a_failing_plan() {
   assert_eq "$exclude" "$(cat "$(exclude_file)" 2> /dev/null || true)"
 }
 
+test_init_refuses_a_branch_name_the_shell_would_expand() {
+  new_repo
+  run_py init scratch/wordstats/plan-2026-12-09.md 'feat$(id)'
+  assert_status 1
+  assert_contains "$stdout" 'branch name'
+  assert_missing "$WT"
+  assert_missing "$LOG"
+}
+
+test_init_refuses_a_spec_path_the_shell_would_expand() {
+  new_repo
+  rewrite "$WD/plan-2026-12-09.md" sed 's/^\*\*Spec\.\*\* .*/**Spec.** [s](s`touch${IFS}pwned`.md)/'
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 1
+  assert_missing "$WT"
+  assert_missing "$LOG"
+}
+
 test_init_refuses_an_existing_branch() {
   new_repo
   git branch feature/wordstats
@@ -311,7 +299,7 @@ test_init_refuses_an_existing_branch() {
 
 test_init_refuses_a_missing_start_branch() {
   new_repo
-  rewrite "$WD/plan-2026-12-09.md" sed 's/^\*\*Start branch:\*\* .*/**Start branch:** `nope`/'
+  rewrite "$WD/plan-2026-12-09.md" sed 's/^\*\*Start branch.\*\* .*/**Start branch.** `nope`/'
   run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
   assert_status 1
   assert_contains "$stdout" nope
@@ -344,7 +332,7 @@ test_first_next_gives_the_probe() {
   run_py next "$LOG"
   assert_status 0
   assert_eq "$(printf '%s\n' STEP=probe KIND=probe ATTEMPT=1 "WORK_DIR=$WD" "WORKTREE=$WD/worktree" \
-    "SPEC=$WD/spec-2026-12-08.md" SUBSET=)" "$stdout"
+    "SPEC=$WD/spec-2026-12-08.md" SUBSET= "LOG=$WD/logs/probe.jsonl")" "$stdout"
 }
 
 test_start_steps_come_in_order() {
@@ -380,17 +368,22 @@ test_start_steps_come_in_order() {
   assert_contains "$tests" 'python3 -m unittest <module>'
 }
 
-test_failed_probe_stops_the_run() {
+# Fails the probe, and checks the stop that follows.
+fail_probe() {
   new_run
   next_step
   rec failed 'REASON: the child lacks fix-review'
   assert_status 0
   run_py next "$LOG"
   assert_status 0
-  first=$stdout
   OUT=$stdout
   assert_eq 4 "$(grep -c '' <<< "$OUT")"
   assert_eq STEP=stopped "$(sed -n 1p <<< "$OUT")"
+}
+
+test_failed_probe_stops_the_run() {
+  fail_probe
+  first=$stdout
   assert_contains "$(key REASON)" probe
   assert_contains "$(key REASON)" fix-review
   assert_eq "$WD/logs/probe.jsonl" "$(key DETAIL)"
@@ -406,7 +399,8 @@ test_failed_probe_stops_the_run() {
   assert_log_unchanged
 }
 
-test_failed_test_commands_stops_the_run() {
+# Fails test-commands, and checks the stop that follows.
+fail_test_commands() {
   new_run
   next_step
   advance
@@ -415,11 +409,16 @@ test_failed_test_commands_stops_the_run() {
   assert_status 0
   next_step
   assert_eq stopped "$STEP"
+}
+
+test_failed_test_commands_stops_the_run() {
+  fail_test_commands
   assert_contains "$(key REASON)" test-commands
   assert_contains "$(key NEXT)" 'project guidance'
 }
 
-test_red_baseline_stops_the_run() {
+# Records a red baseline, and checks the stop that follows.
+red_baseline() {
   new_run
   next_step
   advance
@@ -430,11 +429,15 @@ test_red_baseline_stops_the_run() {
   assert_status 0
   next_step
   assert_eq stopped "$STEP"
+  assert_eq "$(printf '%s\n' 'probe ok' 'test-commands ok' 'baseline red' 'baseline stop')" \
+    "$(rows)"
+}
+
+test_red_baseline_stops_the_run() {
+  red_baseline
   assert_contains "$(key REASON)" baseline
   assert_contains "$(key REASON)" tests.test_x
   assert_contains "$(key NEXT)" "$WD/worktree"
-  assert_eq "$(printf '%s\n' 'probe ok' 'test-commands ok' 'baseline red' 'baseline stop')" \
-    "$(rows)"
 }
 
 test_record_refuses_another_step() {
@@ -595,11 +598,13 @@ test_step_keys_match_their_kind() {
   assert_eq 1 "$(key TIER)"
   assert_eq "$WD/plan-2026-12-09.md" "$(key PLAN_FILE)"
   drive_to t1-interface
-  assert_eq 'TIER OUTPUT' "$(kind_keys)"
+  assert_eq 'TIER RANGE OUTPUT' "$(kind_keys)"
+  assert_eq "$START..$(git rev-parse feature/wordstats)" "$(key RANGE)"
   assert_eq "$WD/interfaces/t1.md" "$(key OUTPUT)"
   drive_to t1-T3
-  assert_eq 'TEST PLAN_FILE OUTPUT' "$(kind_keys)"
+  assert_eq 'TEST PLAN_FILE INTERFACES OUTPUT' "$(kind_keys)"
   assert_eq T3 "$(key TEST)"
+  assert_eq "$WD/interfaces/t1.md" "$(key INTERFACES)"
   assert_eq "$WD/agent-tests/T3.md" "$(key OUTPUT)"
   drive_to t2-tests
   assert_eq 'TIER PLAN_FILE INTERFACES FIXTURES' "$(kind_keys)"
@@ -607,7 +612,7 @@ test_step_keys_match_their_kind() {
   assert_eq fixtures/t1-fixtures.txt "$(key FIXTURES)"
 }
 
-test_commit_messages_follow_fr14() {
+test_commit_messages_name_the_stream_and_the_step_title() {
   new_run
   drive_to done
   t1='Words are split, counted, and ranked'
@@ -619,6 +624,12 @@ test_commit_messages_follow_fr14() {
     "$(git log --reverse --format=%s "$START..feature/wordstats")"
   assert_eq "$(printf '%s\n' 'suite-commit empty' 'final-suite-commit empty')" \
     "$(rows | grep -e '^suite-commit ' -e '^final-suite-commit ')"
+}
+
+test_commit_rows_store_full_shas() {
+  new_run
+  drive_to done
+  assert_eq "$(git -C "$WT" rev-parse feature/wordstats)" "$(commit_of final-r1-fixes-commit)"
 }
 
 test_empty_stream_commit_skips_its_checkpoint() {
@@ -688,19 +699,39 @@ test_review_base_skips_an_empty_fixes_commit() {
     "$(printf '%s\n' "$(key PROMPT)" | awk '{ print $3 }')"
 }
 
-test_spec_none_omits_the_spec_flag() {
+test_spec_none_passes_spec_none() {
   nospec_run
   drive_to t1-implementation-review
   assert_eq none "$(key SPEC)"
-  case $(key PROMPT) in *--spec*) fail "PROMPT holds --spec: $(key PROMPT)" ;; esac
+  assert_contains "$(key PROMPT)" "--spec none --plan"
   assert_contains "$(key PROMPT)" "--plan $WD/plan-2026-12-09.md"
+}
+
+test_fixture_entry_under_tests_adds_the_fixtures_step() {
+  new_repo
+  rewrite "$WD/plan-2026-12-09.md" awk '
+    /^#### T4\./ {
+      print "#### F2. A word file\n"
+      print "- **Sets up.** A text file that holds `a b b c c c`"
+      print "- **Inputs.** A folder to write the file in."
+      print "- **Returns.** The path of the file.\n"
+    }
+    /^- \*\*Setup\.\*\* A file that holds `a b b c c c`/ { sub(/A file/, "F2, a file") }
+    1
+  '
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 0
+  drive_to t2-fixtures
+  assert_eq fixtures "$(key KIND)"
+  assert_eq 2 "$(key TIER)"
 }
 
 test_review_tests_list_each_command_once() {
   new_run
   REVIEW_t1_implementation=tests-lines
   drive_to t1-implementation-tests
-  assert_eq "$(printf '%s\n' 'python3 -m unittest tests.a' 'python3 -m unittest tests.b')" \
+  assert_eq "$(printf '%s\n' 'python3 -m unittest tests.a' 'python3 -m unittest tests.b' \
+    "grep -c 'a\\|b' log.txt")" \
     "$(keys TESTS)"
 }
 
@@ -727,6 +758,19 @@ test_review_dir_is_the_highest_new_one() {
   assert_contains "$(grep '^| t1-implementation-review |' "$LOG")" \
     'REVIEW: reviews/02-t1-implementation'
   assert_eq "/code-skillset:validate-review $WD/reviews/02-t1-implementation" "$(key PROMPT)"
+}
+
+test_review_dir_in_a_work_dir_named_reviews() {
+  new_run scratch/reviews
+  drive_to t1-implementation-review
+  mkdir "$WD/01-t1-implementation"
+  cp "$REPO/tests/fixtures/implement/reviews/clean/report.md" "$WD/01-t1-implementation/"
+  rec done
+  assert_status 0
+  assert_eq RESULT=ok "$stdout"
+  next_step
+  assert_contains "$(grep '^| t1-implementation-review |' "$LOG")" 'REVIEW: 01-t1-implementation'
+  assert_eq "/code-skillset:validate-review $WD/01-t1-implementation" "$(key PROMPT)"
 }
 
 test_split_plan_names_its_tier_files() {
@@ -805,7 +849,8 @@ assert_stopped() {
   assert_eq 'STEP REASON DETAIL NEXT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
 }
 
-test_unit_red_retries_then_stops() {
+# Records t1-U1 red twice, and checks the retry and the stop that follows.
+unit_red_twice() {
   new_run
   drive_to t1-U1
   rec red 'TESTS: python3 -m unittest tests.u1'
@@ -818,6 +863,10 @@ test_unit_red_retries_then_stops() {
   assert_status 0
   next_step
   assert_stopped
+}
+
+test_unit_red_retries_then_stops() {
+  unit_red_twice
   assert_word "$(key REASON)" t1-U1
   assert_contains "$(key DETAIL)" 'python3 -m unittest tests.u1'
   assert_contains "$(key NEXT)" "$WD/worktree"
@@ -839,7 +888,8 @@ test_fixtures_red_retries_then_stops() {
   assert_word "$(key REASON)" t1-fixtures
 }
 
-test_tests_red_goes_to_triage_then_stops() {
+# Records t1-tests red, then triage red twice, and checks the path and the stop that follows.
+tests_red_triage_twice() {
   new_run
   drive_to t1-tests
   rec red 'TESTS: python3 -m unittest tests.t1'
@@ -861,6 +911,10 @@ test_tests_red_goes_to_triage_then_stops() {
   assert_status 0
   next_step
   assert_stopped
+}
+
+test_tests_red_goes_to_triage_then_stops() {
+  tests_red_triage_twice
   assert_word "$(key REASON)" t1-tests
 }
 
@@ -876,7 +930,7 @@ test_triage_ok_passes_the_step() {
   assert_eq t1-T3 "$STEP"
 }
 
-test_agent_test_mismatch_goes_to_triage_then_the_performer() {
+test_agent_test_mismatch_goes_to_triage_then_the_test_again() {
   new_run
   drive_to t1-T3
   rec mismatch
@@ -989,7 +1043,22 @@ test_tests_none_passes() {
   assert_eq 1 "$(key ATTEMPT)"
 }
 
-test_needs_fixture_extends_once_then_stops() {
+test_fixture_paths_of_a_red_attempt_reach_the_tests_step() {
+  new_run
+  drive_to t1-fixtures
+  mkdir -p "$WT/fixtures"
+  printf 'a\n' > "$WT/fixtures/a.txt"
+  printf 'b\n' > "$WT/fixtures/b.txt"
+  rec red 'FILES: fixtures/a.txt, fixtures/b.txt, fixtures/gone.txt' 'TESTS: none'
+  next_step
+  assert_eq 2 "$(key ATTEMPT)"
+  rec ok 'FILES: fixtures/b.txt' 'TESTS: none'
+  drive_to t1-tests
+  assert_eq 'fixtures/a.txt, fixtures/b.txt' "$(key FIXTURES)"
+}
+
+# Records needs-fixture twice for t1-tests, and checks the one extension and the stop that follows.
+needs_fixture_twice() {
   new_run
   drive_to t1-tests
   rec needs-fixture 'REASON: a file with no words'
@@ -1010,10 +1079,15 @@ test_needs_fixture_extends_once_then_stops() {
   assert_status 0
   next_step
   assert_stopped
+}
+
+test_needs_fixture_extends_once_then_stops() {
+  needs_fixture_twice
   assert_contains "$(key REASON)" 'a file with no words'
 }
 
-test_deviation_at_major_stops() {
+# Records a Major deviation for t1-tests, and checks the stop that follows.
+major_deviation() {
   new_run
   drive_to t1-tests
   rec red 'TESTS: python3 -m unittest tests.t1'
@@ -1022,6 +1096,10 @@ test_deviation_at_major_stops() {
   assert_status 0
   next_step
   assert_stopped
+}
+
+test_deviation_at_major_stops() {
+  major_deviation
   assert_contains "$(key REASON)" Major
   assert_contains "$(key REASON)" test_empty
 }
@@ -1057,7 +1135,8 @@ test_removed_case_of_a_red_triage_reaches_the_batch() {
   assert_contains "$stdout" 'test_b — checks b — returns 0'
 }
 
-test_review_child_without_report_retries_then_stops() {
+# Ends the review child twice without a report, and checks the retry and the stop that follows.
+review_child_without_report() {
   new_run
   drive_to t1-implementation-review
   prompt=$(key PROMPT)
@@ -1072,6 +1151,10 @@ test_review_child_without_report_retries_then_stops() {
   assert_status 0
   next_step
   assert_stopped
+}
+
+test_review_child_without_report_retries_then_stops() {
+  review_child_without_report
   assert_eq "$WD/logs/t1-implementation-review.json" "$(key DETAIL)"
 }
 
@@ -1121,13 +1204,18 @@ test_interface_without_its_file_retries_then_stops() {
   assert_eq "$WD/interfaces/t1.md" "$(key DETAIL)"
 }
 
-test_gate_stops_on_a_major_row() {
+# Reaches the gate of t1-implementation with a Major row, and checks the stop that follows.
+major_gate() {
   new_run
   REVIEW_t1_implementation=major-blocked
   drive_to t1-implementation-fixes-commit
   advance
   next_step
   assert_stopped
+}
+
+test_gate_stops_on_a_major_row() {
+  major_gate
   assert_contains "$(key REASON)" 't1-implementation gate'
   assert_word "$(key REASON)" LOG-3
   assert_contains "$(key REASON)" Major
@@ -1136,6 +1224,18 @@ test_gate_stops_on_a_major_row() {
   assert_contains "$(key NEXT)" "In $WD/worktree"
   assert_contains "$(key NEXT)" "/code-skillset:fix-review $WD/reviews/01-t1-implementation"
   assert_eq 't1-implementation-gate stop' "$(rows | grep '^t1-implementation-gate ')"
+}
+
+test_gate_stops_on_an_unknown_severity() {
+  new_run
+  REVIEW_t1_implementation=unknown-severity
+  drive_to t1-implementation-fixes-commit
+  advance
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 't1-implementation gate'
+  assert_word "$(key REASON)" LOG-3
+  assert_contains "$(key REASON)" Critical
 }
 
 test_gate_stops_on_a_queued_row() {
@@ -1321,7 +1421,7 @@ test_resume_refuses_a_head_that_does_not_descend() {
 }
 
 test_failed_probe_resumes_at_the_probe() {
-  test_failed_probe_stops_the_run
+  fail_probe
   run_py resume "$LOG"
   assert_status 0
   next_step
@@ -1330,7 +1430,7 @@ test_failed_probe_resumes_at_the_probe() {
 }
 
 test_failed_test_commands_resumes_there() {
-  test_failed_test_commands_stops_the_run
+  fail_test_commands
   resume_run
   next_step
   assert_eq test-commands "$STEP"
@@ -1338,7 +1438,7 @@ test_failed_test_commands_resumes_there() {
 }
 
 test_red_baseline_resumes_there() {
-  test_red_baseline_stops_the_run
+  red_baseline
   resume_run
   next_step
   assert_eq baseline "$STEP"
@@ -1378,7 +1478,7 @@ test_blocked_triage_resumes_at_the_triage() {
 }
 
 test_red_stop_resumes_with_the_recorded_tests() {
-  test_unit_red_retries_then_stops
+  unit_red_twice
   printf 'fix\n' > "$WT/user-fix.txt"
   resume_run
   next_step
@@ -1394,7 +1494,7 @@ test_red_stop_resumes_with_the_recorded_tests() {
 }
 
 test_red_stop_red_again_stops() {
-  test_unit_red_retries_then_stops
+  unit_red_twice
   resume_run
   next_step
   assert_eq run-tests "$(key KIND)"
@@ -1406,7 +1506,7 @@ test_red_stop_red_again_stops() {
 }
 
 test_triage_red_stop_resumes_the_failed_step() {
-  test_tests_red_goes_to_triage_then_stops
+  tests_red_triage_twice
   resume_run
   next_step
   assert_eq t1-tests "$STEP"
@@ -1415,7 +1515,7 @@ test_triage_red_stop_resumes_the_failed_step() {
 }
 
 test_deviation_resumes_like_red_tests() {
-  test_deviation_at_major_stops
+  major_deviation
   resume_run
   next_step
   assert_eq t1-tests "$STEP"
@@ -1424,7 +1524,7 @@ test_deviation_resumes_like_red_tests() {
 }
 
 test_needs_fixture_stop_resumes_at_attempt_1() {
-  test_needs_fixture_extends_once_then_stops
+  needs_fixture_twice
   resume_run
   next_step
   assert_eq t1-tests "$STEP"
@@ -1438,7 +1538,7 @@ test_needs_fixture_stop_resumes_at_attempt_1() {
 }
 
 test_child_stop_resumes_the_child() {
-  test_review_child_without_report_retries_then_stops
+  review_child_without_report
   resume_run
   next_step
   assert_eq t1-implementation-review "$STEP"
@@ -1447,7 +1547,7 @@ test_child_stop_resumes_the_child() {
 }
 
 test_gate_stop_resumes_at_the_gate() {
-  test_gate_stops_on_a_major_row
+  major_gate
   resume_run
   next_step
   assert_stopped
@@ -1455,7 +1555,7 @@ test_gate_stop_resumes_at_the_gate() {
 }
 
 test_passing_gate_commits_the_user_fixes() {
-  test_gate_stops_on_a_major_row
+  major_gate
   printf 'accepted\n' > "$SANDBOX/reason"
   run python3 "$REPO/skills/validate-review/scripts/triage.py" set \
     "$WD/reviews/01-t1-implementation" LOG-3 status=skipped reason=- < "$SANDBOX/reason"
@@ -1485,10 +1585,23 @@ test_changed_unit_in_a_started_stream_stops() {
   assert_contains "$(key NEXT)" feature/wordstats
 }
 
-test_changed_header_stops() {
+# Changes the plan header of a started run, and checks the stop that resume gives.
+change_header() {
   new_run
   drive_to t1-fixtures
   rewrite "$WD/plan-2026-12-09.md" sed '/^\*\*Goal\.\*\*/s/$/ Fast./'
+  resume_stops
+}
+
+test_changed_header_stops() {
+  change_header
+  assert_contains "$(key REASON)" header
+}
+
+test_bare_spec_path_stops_as_a_header_change() {
+  new_run
+  drive_to t1-fixtures
+  rewrite "$WD/plan-2026-12-09.md" sed '/^\*\*Spec\.\*\*/s/.*/**Spec.** spec-2026-12-08.md/'
   resume_stops
   assert_contains "$(key REASON)" header
 }
@@ -1523,6 +1636,62 @@ U4
   assert_eq 't2-U3 ok' "$(rows | tail -n 1)"
 }
 
+test_new_tier_after_the_suite_stops() {
+  new_run
+  drive_to suite
+  advance
+  rewrite "$WD/plan-2026-12-09.md" sed 's/^| 2 | U3 |$/| 2 | U3 |\n| 3 | U4 |/'
+  cat >> "$WD/plan-2026-12-09.md" <<'TIER3'
+
+## Tier 3: A usage line
+
+### Units
+
+#### U4. A usage line
+
+- **Depends on.** U1
+- **What to build.** `python3 -m wordstats` with no argument prints a usage line to stderr and exits 2.
+- **Interfaces.** None.
+
+### Fixtures
+
+None.
+
+### Tests
+
+#### T6. The usage line
+
+- **Cites.** AC-4, U4
+- **Kind.** automated
+- **Setup.** None.
+- **Action.** Run `python3 -m wordstats` with no argument.
+- **Expected.** The run exits 2 and prints a usage line to stderr.
+TIER3
+  resume_stops
+  assert_word "$(key REASON)" t3-U4
+  assert_word "$(key REASON)" t3-table
+  assert_contains "$(key NEXT)" revert
+}
+
+test_fixtures_added_after_the_suite_stop() {
+  new_run
+  drive_to suite
+  advance
+  rewrite "$WD/plan-2026-12-09.md" awk '
+    /^#### U3\./ { seen = 1 }
+    seen && /^None\.$/ && !done {
+      print "#### F2. A report file\n\n- **Sets up.** A file that holds `a b b c c c`.\n"
+      print "- **Inputs.** A folder to write the file in.\n- **Returns.** The path of the file."
+      done = 1
+      next
+    }
+    1
+  '
+  grep -q '^#### F2\.' "$WD/plan-2026-12-09.md" || fail "the edit missed Tier 2's Fixtures"
+  resume_stops
+  assert_word "$(key REASON)" t2-F2
+}
+
 test_plan_change_that_fails_check_plan_stops() {
   new_run
   drive_to t1-fixtures
@@ -1534,7 +1703,7 @@ test_plan_change_that_fails_check_plan_stops() {
 }
 
 test_reverted_plan_change_resumes() {
-  test_changed_header_stops
+  change_header
   cp "$REPO/tests/fixtures/implement/plan-2026-12-09.md" "$WD/"
   run_py resume "$LOG"
   assert_status 0

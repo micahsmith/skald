@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 Create an implementation plan from a spec, or from a design given in the conversation. A full spec
-file is the preferred input, but it is not required. If you lack the context to create a plan, use
+file is the preferred input, but it is OPTIONAL. If you lack the context to create a plan, use
 `/brainstorm` and `/write-spec` first.
 
 Plans MAY include code and implementation details, but only when the plan cannot otherwise be
@@ -31,7 +31,7 @@ agreed design.
 A plan has these parts, in this order:
 
 1. **Header.** A `# Plan: <feature>` title, a `**Goal.**` line with one sentence, a `**Spec.**`
-   line with a relative link to the spec or `None`, a `**Start branch:**` line, and a tier table
+   line with a relative link to the spec or `None`, a `**Start branch.**` line, and a tier table
    with one row per tier that lists the unit IDs of that tier.
 2. **Acceptance Criteria.** Only when the spec is `None`, an `## Acceptance Criteria` section. A
    plan with a spec link MUST NOT have this section. Its criteria come from the conversation and
@@ -57,12 +57,12 @@ The start branch is the branch the work starts from. Use the first of these that
 Every unit that a unit depends on MUST sit in an earlier tier. You choose each unit's tier. A unit
 with no dependencies MAY sit late, such as a README change. If the current code would make the
 feature units hard to build, add a **prefactoring** unit to the first tier. A prefactoring unit
-restructures code without changing its behavior. Include this unit only when its value is high.
+restructures code without changing its behavior. Add it only when two or more feature units would otherwise change the same code.
 
 Each tier section MUST hold `### Units`, `### Fixtures`, and `### Tests`, in that order, and no
 other `###` subsection. Units and Tests MUST each hold at least one entry. Fixtures holds the line
 `None.` when the tier defines no new fixture. Number unit, fixture, and test IDs across the whole
-plan, not per tier. Define each ID exactly once. Gaps are allowed.
+plan, not per tier. Define each ID exactly once. ID numbers MAY skip values.
 
 Each entry is a `####` heading and its fields, in the order the example below shows. Each field is
 a list item that starts with the field's bold name and a period. Indent each continuation line.
@@ -91,7 +91,7 @@ An excerpt of a plan, with tier 2 left out:
 
 **Goal.** Users download the invoices of one month as a CSV file.
 **Spec.** [spec-2026-03-02.md](spec-2026-03-02.md)
-**Start branch:** `main`
+**Start branch.** `main`
 
 | Tier | Units |
 | --- | --- |
@@ -133,7 +133,7 @@ An excerpt of a plan, with tier 2 left out:
 
 Resolve the base directory for the plan as follows:
 
-1. **Spec Directory.** If a spec for this work exists, write the plan into the SAME directory as the
+1. **Spec Directory.** If a spec for this work exists, write the plan into the same directory as the
    spec.
 2. **Conventional Spec Directory.** If a directory conventionally used for plans or specs already
    exists (`plans/`, `specs/`, `prds/`, or similar), use it.
