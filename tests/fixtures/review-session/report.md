@@ -1,11 +1,27 @@
-# Review: impl/example
+# Review: impl-example
+
+- **Date:** 2026-12-08
+- **Target:** `impl/example` at `0000000`
+- **Base:** `main` (merge-base `5e01b7d`)
+- **Spec:** `../../spec-2026-12-08.md`
+- **Plan:** none
+
+## What This Branch Does
+
+The branch adds a session cache, a log level parser, and a second HTTP client that retries failed
+requests.
 
 ## Summary
 
-The branch adds a session cache and a log rotation path. Five issues: one Blocking, three Major, and
-one Suggestion.
+| Focus | Blocking | Major | Suggestion | Style |
+| --- | --- | --- | --- | --- |
+| Security | 1 | 2 | 0 | 0 |
+| Logic | 0 | 1 | 0 | 0 |
+| Design | 0 | 0 | 1 | 0 |
 
-## Issues
+Blocking issues: SEC-1.
+
+## Blocking
 
 ### [SEC-1] README tells users to turn off certificate checks
 - **Severity:** Blocking
@@ -23,6 +39,8 @@ one Suggestion.
 makes.
 
 **Proposed Solution:** Delete the line.
+
+## Major
 
 ### [SEC-2] Session cache never expires
 - **Severity:** Major
@@ -58,19 +76,19 @@ login.
 
 **Proposed Solution:** Split on every `|`.
 
-### [LOG-3] Log file grows without bound
+## Suggestion
+
+### [DES-1] Two copies of the retry limit
 - **Severity:** Suggestion
 - **Confidence:** High
-- **Location:** `src/log.js:50`
+- **Location:** `src/http.js:12`, `src/retry.js:4`
 
-**Failure Scenario:** A server that runs for a month fills the disk with one log file.
+**Issue Statement:** The new client sets its own retry limit, so the two limits can drift apart.
 
-**Issue Statement:** Nothing rotates the log file.
-
-**Proposed Solution:** Rotate the file at 10 MB, and keep five old files.
+**Proposed Solution:** Read the limit from one constant in `src/retry.js`.
 
 ## Considered, Not Reported
 
-| Location | Candidate | Reason | Detail |
-|---|---|---|---|
-| `src/cache.js:20` | The cache is not thread-safe | False | Node runs the handler on one thread |
+| Candidate | Reviewer | Reason | Detail |
+| --- | --- | --- | --- |
+| Cache keys hold the raw token | Security | False | `src/cache.js:6` hashes the token first. |

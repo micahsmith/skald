@@ -1,7 +1,7 @@
 ---
 name: deep-review
 description: Runs a read-only deep review of a branch with six focuses (security and privacy, performance, logic, compatibility, design, style) and writes a consolidated report.
-argument-hint: "[target] [base] — base defaults to the project's base branch, else `main`/`master`"
+argument-hint: "[target] [base] [--work-dir DIR] [--spec FILE] [--plan FILE] [--label LABEL] — base defaults to the project's base branch, else `main`/`master`"
 disable-model-invocation: true
 ---
 
@@ -14,13 +14,20 @@ The arguments name the branch under review (`TARGET`) and the branch to compare 
 Accept either positional references or plain language ("review this branch against the `dev`
 branch").
 
-- No arguments: `TARGET` is the current branch.
-- One argument: the argument is `TARGET`.
-- Two arguments: the first argument is `TARGET` and the second is `BASE`.
+- No reference: `TARGET` is the current branch.
+- One reference: it is `TARGET`.
+- Two references: the first is `TARGET` and the second is `BASE`.
 
 If the user names no `BASE`, use the base branch that the project guidance in your context names,
 such as a `Base branch: dev` line in `CLAUDE.md`. If the guidance names none, pass no `BASE`, so that
 the prep script uses `main` or `master`.
+
+The caller MAY also give these options, as flags or in plain language. Pass each one to the prep
+script as the same flag:
+
+- `--work-dir <dir>`: the folder that holds the spec, the plan, and the reviews of the work.
+- `--spec <file>` and `--plan <file>`: the spec and the plan of the change.
+- `--label <label>`: the name of the review directory after its number.
 
 Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is offline.
 
@@ -28,20 +35,33 @@ Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is 
 
 ### 1. Prepare
 
-Run the prep script with the resolved references:
+The prep script creates the review directory under the work directory, spec, or plan that the
+caller gave. If the caller gave none of them, pass `--base` with the first of these that exists:
+
+1. **Reviews Directory.** A directory conventionally used for reviews (`reviews/` or similar).
+2. **Scratch Directory.** An existing scratch directory at the repository root (`tmp/`, `temp/`,
+   `scratch/`, or similar, especially if git-ignored).
+3. **Fallback.** The repository root, or the current working directory if not in a repository.
+
+Use `mktemp` or a system temp directory only inside a script bundled with this skill.
+
+Run the prep script with the resolved references and options:
 
 ```sh
-bash scripts/prepare-review.sh [--no-fetch] [TARGET] [BASE]
+bash scripts/prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE] \
+  [--plan FILE] [--base DIR] [TARGET] [BASE]
 ```
 
 The script prints the values that later steps use: `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`,
-`DIFF_CMD`, the diffstat, the changed-file list, and `CLEANUP` when it created a worktree. If the
-script fails, report the cause to the user.
+`DIFF_CMD`, `REVIEW_DIR`, `SPEC_PATH`, `PLAN_PATH`, the diffstat, the changed-file list, the report
+header under `=== report header ===`, and `CLEANUP` when it created a worktree. `REVIEW_DIR` is the
+new review directory, named `<NN>-<LABEL>`. If the script fails, report the cause to the user.
 
 The script prints `STACK_PARENTS` when `TARGET` holds the commits of another local branch that
 `BASE` lacks. If the user did not name `BASE`, stop and ask whether to review against the first
-branch in that list. If the user agrees, run the `CLEANUP` command if there is one, then run the
-script again with that branch as `BASE`.
+branch in that list. If the user agrees, run the `CLEANUP` command if there is one, then run
+`rmdir "<REVIEW_DIR>"`. Then run the script again with the same options and with that branch as
+`BASE`.
 
 ### 2. First Pass Summary
 
@@ -54,6 +74,7 @@ Launch the six reviewers in parallel, as six `Agent` calls in one message. Give 
 same context and its own focus:
 
 - `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`, `DIFF_CMD`, the diffstat, and the changed-file list.
+- `SPEC_PATH` and `PLAN_PATH`, the spec and the plan of the change, each when it is not `none`.
 - The first pass summary from step 2.
 - The issue format and its focus.
 - The drop rule and the "Considered, Not Reported" table format, both as written below.
@@ -198,17 +219,7 @@ dropped the candidate and states that reviewer's reason. Keep every other row.
 
 ### 5. Final Report and Summary
 
-Write the full report to a file named `review-<target>-<date>.md`, where `<date>` is the output of
-`date +%F`. Resolve the base directory for the file as follows:
-
-1. **Reviews Directory.** If the repository has a directory conventionally used for reviews
-   (`reviews/` or similar), use it.
-2. **Scratch Directory.** Otherwise, if an existing scratch directory is present at the repository
-   root (`tmp/`, `temp/`, `scratch/`, or similar, especially if git-ignored), use it.
-3. **Fallback.** Otherwise, use the repository root, or the current working directory if not in a
-   repository.
-
-Use `mktemp` or a system temp directory ONLY inside a script bundled with this skill.
+Write the full report to `<REVIEW_DIR>/report.md`, beginning with the printed report header.
 
 Report the file location to the user with a short summary of findings: the count of issues by
 severity, the top-level blocking issues, and the count of rows in the "Considered, Not Reported"
@@ -244,10 +255,11 @@ Group issues by severity, blocking first. Open each report with a 2-3 sentence s
 
 The final report MUST use this format:
 
-1. **What This Branch Does.** The first pass summary from step 2.
-2. **Summary.** Under the heading `## Summary` (level 2, no number), a table of issue counts per
+1. **Header.** The lines under `=== report header ===`, exactly as the prep script printed them.
+2. **What This Branch Does.** The first pass summary from step 2.
+3. **Summary.** Under the heading `## Summary` (level 2, no number), a table of issue counts per
    severity per focus followed by the list of blocking issues.
-3. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
+4. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
    its ID and focus tag.
-4. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason: `Accepted by
+5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason: `Accepted by
    intent` first, then `No scenario`, then `False`.

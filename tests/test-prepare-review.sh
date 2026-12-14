@@ -1,0 +1,263 @@
+# Tests for skills/deep-review/scripts/prepare-review.sh.
+
+PREP="skills/deep-review/scripts/prepare-review.sh"
+
+prep() {
+  bash "$REPO/$PREP" --no-fetch "$@"
+}
+
+# Builds $SANDBOX/repo with one commit on main and one more on change/spec-flow, which is checked
+# out. Sets W to the empty folder $SANDBOX/repo/work, and cds into the repository.
+setup_repo() {
+  # Keeps the temporary worktrees of the script inside the sandbox.
+  export TMPDIR="$SANDBOX/tmp"
+  mkdir "$TMPDIR"
+  git init -q "$SANDBOX/repo"
+  cd "$SANDBOX/repo"
+  echo one > a.txt
+  git add a.txt
+  git commit -q -m one
+  git checkout -q -b change/spec-flow
+  echo two >> a.txt
+  git commit -q -am two
+  mkdir work
+  W="$SANDBOX/repo/work"
+}
+
+# Prints the value of a KEY= line from the last run.
+value() {
+  printf '%s\n' "$stdout" | sed -n "s/^$1=//p"
+}
+
+# Prints the lines between "=== report header ===" and "=== end prep ===" from the last run.
+header() {
+  printf '%s\n' "$stdout" | sed -n '/^=== report header ===$/,/^=== end prep ===$/p' | sed '1d;$d'
+}
+
+short() {
+  git rev-parse --short=7 "$1"
+}
+
+assert_dir() {
+  [ -d "$1" ] || fail "$1 is not a directory"
+}
+
+test_first_review_gets_01_and_branch_label() {
+  setup_repo
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_dir "$W/reviews/01-change-spec-flow"
+  assert_eq "$W/reviews/01-change-spec-flow" "$(value REVIEW_DIR)"
+  assert_eq change-spec-flow "$(value LABEL)"
+}
+
+test_second_review_gets_02() {
+  setup_repo
+  run prep --work-dir "$W"
+  assert_status 0
+  run prep --work-dir "$W"
+  assert_status 0
+  case $(value REVIEW_DIR) in
+    "$W/reviews/02-"*) ;;
+    *) fail "expected a 02- directory, got $(value REVIEW_DIR)" ;;
+  esac
+}
+
+test_claimed_number_is_skipped() {
+  setup_repo
+  mkdir -p "$W/reviews/01-a" "$W/reviews/02.claim"
+  echo kept > "$W/reviews/01-a/report.md"
+  run prep --work-dir "$W" --label b
+  assert_status 0
+  assert_dir "$W/reviews/03-b"
+  assert_file_is "$W/reviews/01-a/report.md" "kept
+"
+  assert_eq "" "$(ls -A "$W/reviews/02.claim")"
+}
+
+test_numbers_08_and_09_give_10() {
+  setup_repo
+  mkdir -p "$W/reviews/08-a" "$W/reviews/09-b"
+  run prep --work-dir "$W" --label c
+  assert_status 0
+  assert_dir "$W/reviews/10-c"
+}
+
+test_parallel_runs_get_distinct_numbers() {
+  setup_repo
+  pids=""
+  for i in 1 2 3 4 5 6; do
+    prep --work-dir "$W" --label "l$i" > "$SANDBOX/out$i" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do
+    wait "$pid" || fail "a run exited non-zero: $(cat "$SANDBOX"/out*)"
+  done
+  names=$(ls "$W/reviews")
+  assert_eq "01 02 03 04 05 06" "$(printf '%s\n' "$names" | cut -c1-2 | paste -s -d ' ' -)"
+  case $names in
+    *.claim*) fail "a claim was left behind: $names" ;;
+  esac
+}
+
+test_base_scratch_uses_scratch_reviews() {
+  setup_repo
+  mkdir scratch
+  echo scratch/ >> .git/info/exclude
+  run prep --base "$SANDBOX/repo/scratch"
+  assert_status 0
+  assert_dir "$SANDBOX/repo/scratch/reviews/01-change-spec-flow"
+  assert_eq none "$(value SPEC_PATH)"
+  assert_contains "$(header)" '- **Spec:** none'
+}
+
+test_base_named_reviews_holds_dirs_directly() {
+  setup_repo
+  mkdir reviews
+  run prep --base "$SANDBOX/repo/reviews"
+  assert_status 0
+  assert_dir "$SANDBOX/repo/reviews/01-change-spec-flow"
+  assert_missing "$SANDBOX/repo/reviews/reviews"
+}
+
+test_caller_label_is_used() {
+  setup_repo
+  run prep --work-dir "$W" --label t1-implementation
+  assert_status 0
+  assert_dir "$W/reviews/01-t1-implementation"
+  assert_eq '# Review: t1-implementation' "$(header | sed -n 1p)"
+}
+
+test_bare_commit_gets_sha_label() {
+  setup_repo
+  run prep --work-dir "$W" "$(git rev-parse HEAD)"
+  assert_status 0
+  assert_eq "sha-$(short HEAD)" "$(value LABEL)"
+}
+
+test_detached_head_gets_sha_label() {
+  setup_repo
+  git checkout -q --detach
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_eq "sha-$(short HEAD)" "$(value LABEL)"
+  assert_contains "$(header)" "- **Target:** \`$(short HEAD)\` at \`$(short HEAD)\`"
+}
+
+test_branch_name_is_kebab_cased() {
+  setup_repo
+  git checkout -q -b Feature/Foo_Bar
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_eq feature-foo-bar "$(value LABEL)"
+}
+
+test_bad_label_creates_nothing() {
+  setup_repo
+  run prep --work-dir "$W" --label T1_impl
+  assert_status 1
+  assert_contains "$stderr" 'a-z, 0-9, and -'
+  assert_missing "$W/reviews"
+  assert_eq 1 "$(git worktree list | wc -l | tr -d ' ')"
+}
+
+test_header_has_the_fixed_shape() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_eq "# Review: change-spec-flow
+
+- **Date:** $(date +%F)
+- **Target:** \`change/spec-flow\` at \`$(short HEAD)\`
+- **Base:** \`main\` (merge-base \`$(short main)\`)
+- **Spec:** \`../../spec-2026-12-08.md\`
+- **Plan:** none" "$(header)"
+}
+
+test_header_paths_resolve_from_a_worktree() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  review_dir=$(value REVIEW_DIR)
+  spec=$(header | sed -n 's/^- \*\*Spec:\*\* `\(.*\)`$/\1/p')
+  [ -n "$spec" ] || fail "the header names no spec path"
+  git worktree add -q ../wt
+  cd ../wt
+  [ -f "$review_dir/$spec" ] || fail "$review_dir/$spec does not resolve from the worktree"
+  case $(header) in
+    *"$SANDBOX"*) fail "a header line holds the sandbox path" ;;
+  esac
+}
+
+test_newest_dated_spec_wins() {
+  setup_repo
+  touch "$W/spec-2026-12-01.md" "$W/spec-2026-12-08.md" "$W/spec-2026-12-09-schemas.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_contains "$(header)" '- **Spec:** `../../spec-2026-12-08.md`'
+  assert_eq "$W/spec-2026-12-08.md" "$(value SPEC_PATH)"
+}
+
+test_passed_spec_wins() {
+  setup_repo
+  touch "$W/spec-2026-12-01.md" "$W/spec-2026-12-08.md" "$W/spec-2026-12-09-schemas.md"
+  run prep --work-dir "$W" --spec "$W/spec-2026-12-01.md"
+  assert_status 0
+  assert_contains "$(header)" '- **Spec:** `../../spec-2026-12-01.md`'
+}
+
+test_no_spec_gives_none() {
+  setup_repo
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_contains "$(header)" '- **Spec:** none'
+  assert_contains "$(header)" '- **Plan:** none'
+}
+
+test_spec_alone_sets_the_work_dir() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md" "$W/plan-2026-12-08.md"
+  run prep --spec "$W/spec-2026-12-08.md"
+  assert_status 0
+  assert_dir "$W/reviews/01-change-spec-flow"
+  assert_contains "$(header)" '- **Plan:** `../../plan-2026-12-08.md`'
+}
+
+test_spec_outside_the_work_dir_gets_a_relative_path() {
+  setup_repo
+  mkdir other
+  touch other/spec-2026-12-08.md
+  run prep --work-dir "$W" --spec other/spec-2026-12-08.md
+  assert_status 0
+  assert_contains "$(header)" '- **Spec:** `../../../other/spec-2026-12-08.md`'
+}
+
+test_missing_spec_file_fails() {
+  setup_repo
+  run prep --work-dir "$W" --spec "$W/nope.md"
+  assert_status 1
+  assert_contains "$stderr" "$W/nope.md"
+  assert_missing "$W/reviews"
+}
+
+test_no_base_fails() {
+  setup_repo
+  run prep
+  assert_status 1
+  assert_contains "$stderr" --base
+}
+
+test_skill_names_the_keys_prep_prints() {
+  setup_repo
+  run prep --work-dir "$W"
+  assert_status 0
+  skill=$(cat "$REPO/skills/deep-review/SKILL.md")
+  for key in LABEL REVIEW_DIR SPEC_PATH PLAN_PATH; do
+    printf '%s\n' "$stdout" | grep -q "^$key=" || fail "prep printed no $key line"
+    assert_contains "$skill" "$key"
+  done
+  assert_contains "$stdout" '=== report header ==='
+  assert_contains "$skill" '=== report header ==='
+}

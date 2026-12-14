@@ -2,8 +2,11 @@
 
 Contents: Rules, Writing Your Return, Method, Temporary Test, Fields, Return Format.
 
-You validate one issue from a `deep-review` report. Treat the issue as a claim, and try to disprove
-the claim.
+You validate one issue from the `report.md` of a review directory. Treat the issue as a claim, and
+try to disprove the claim.
+
+Your prompt names the review directory, the ID of your issue, and your return path. It also names
+the spec and the plan of the change, each as an absolute path or `none`.
 
 ## Rules
 
@@ -30,9 +33,9 @@ dropped it. An option that is the proposed solution MUST say so.
 
 ## Method
 
-1. **Read the issue.** Read the entry for your issue in the report. Skip the other entries. The
-   **Failure Scenario** is the claim to disprove. If the issue has no Failure Scenario, the **Issue
-   Statement** is the claim.
+1. **Read the issue.** Read the entry for your issue in `report.md` in the review directory. Skip
+   the other entries. The **Failure Scenario** is the claim to disprove. If the issue has no Failure
+   Scenario, the **Issue Statement** is the claim.
 2. **Find the code.** Read the code at the stated location in the working tree. The code may have
    moved since the review, so search by content if the line numbers are off.
 3. **Try to disprove the issue.** Look for:
@@ -44,7 +47,11 @@ dropped it. An option that is the proposed solution MUST say so.
 5. **Weigh the proposed solution.** If the issue holds, decide whether the proposed solution fixes
    it. Then look for a simpler or safer fix.
 6. **Assess the fix.** Choose the judgment, the risk, and the footprint.
-7. **Find the root cause.** Scan the issue list. Name every other issue that the same fix would
+7. **Check the spec and plan.** Skip this step when your prompt names neither. Search the spec and
+   the plan for the files, functions, and terms that your fix changes, and read each section that
+   names one. The fix deviates when it changes a decision, an interface, a data shape, or an
+   acceptance test that such a section states.
+8. **Find the root cause.** Scan the issue list. Name every other issue that the same fix would
    resolve.
 
 ## Temporary Test
@@ -112,9 +119,9 @@ footprints share no file, so a missing file causes a collision. When in doubt, i
 ## Return Format
 
 Write this block, and nothing else, to the return path in your prompt. Then reply with only
-`done`. Omit `JUDGMENT`, `RISK`, and `FOOTPRINT` when the verdict is `rejected` or `unclear`.
-Include `FIX` only when the verdict is `confirmed-alt`. Include `OPTIONS` and `RECOMMEND` only when
-the judgment is `choice`.
+`done`. Omit `JUDGMENT`, `RISK`, `FOOTPRINT`, and `DEVIATES` when the verdict is `rejected` or
+`unclear`. Include `FIX` only when the verdict is `confirmed-alt`. Include `OPTIONS` and `RECOMMEND`
+only when the judgment is `choice`. Include `DEVIATES` only when your prompt names a spec or a plan.
 
 ```text
 ID: <issue ID>
@@ -129,4 +136,5 @@ OPTIONS:
   A. <one sentence: the fix, then the trade-off it carries>
   B. <one sentence: the fix, then the trade-off it carries>
 RECOMMEND: <letter> — <one sentence: why>
+DEVIATES: yes — <document and section that the fix contradicts> | no
 ```

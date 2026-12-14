@@ -1,53 +1,47 @@
 ---
 name: write-plan
-description: Create an implementation plan that an agent loop can execute on its own. The plan includes instructions for running it and a completion sentinel that the loop detects. Use it to break a spec or design into concrete chunks of work.
+description: Create an implementation plan from a spec or design, with units of work in dependency tiers, the fixtures that tests use, and concrete tests tied to acceptance criteria.
 disable-model-invocation: true
 ---
 
-Create an implementation plan from a spec, or from a design given in the conversation. Write the
-plan as an ordered set of tracer-bullet slices. A tracer-bullet slice cuts through every layer the
-feature touches. Each slice is small enough to build and verify on its own, and complete enough to
-demonstrate working behavior end to end.
+Create an implementation plan from a spec, or from a design given in the conversation. A full spec
+file is the preferred input, but it is not required. If you lack the context to create a plan, use
+`/brainstorm` and `/write-spec` first.
 
-The plan MUST be self-contained, because an agent loop will execute it. An agent loop runs an agent
-repeatedly until a stated goal is judged complete. Assume no other context, skills, or conversation
-is available while the plan runs. The loop reads only the conversation transcript. So every plan
-MUST end with a literal completion sentinel that the loop can detect.
-
-Every plan therefore encodes **decisions**, **slices**, **tests**, and an **end condition**.
-
-Plans MAY include code and implementation details, but ONLY when the plan cannot otherwise be
+Plans MAY include code and implementation details, but only when the plan cannot otherwise be
 executed successfully. Leave most implementation to the executing agent. The executor writes the
 code. The plan constrains only the choices that are costly to get wrong or that would drift from the
 agreed design.
 
-A full spec file is the preferred input, but it is NOT REQUIRED. If you lack the context to create a
-plan, use `/brainstorm` and `/write-spec` first.
-
 ## Process
 
-1. **Explore.** Read any relevant code, tests, and documentation. Explore deeply. You MUST
-   understand the layers of code the work crosses, the standards and patterns to follow, and how
-   tests are written and run. Explore until you can define slices, ordering and dependencies,
-   decision anchors, and concrete test cases.
-2. **Draft Slices.** Decompose the work into tracer-bullet slices (see "Slices").
-3. **Interview & Iterate.** Present the draft, and name its start branch (see "Start Branch").
-   Confirm with the user before proceeding further. To resolve gaps, ask one question at a time.
+1. **Explore.** Read any relevant code, tests, and documentation. You MUST understand the layers of
+   code the work crosses, the standards and patterns to follow, and how tests are written and run.
+   Explore until you can define units, tiers, interfaces, fixtures, and concrete tests.
+2. **Draft Tiers.** Group the units, fixtures, and tests of the work into tiers (see "Tiers").
+3. **Interview & Iterate.** Present the draft, and name its start branch (see "Start Branch"). When
+   there is no spec, also confirm the plan's acceptance criteria. Confirm with the user before
+   proceeding further. To resolve gaps, ask one question at a time.
 4. **Write.** Create the plan file (see "Output").
-5. **Review.** Scan the draft and fix problems inline (see "Self-Review").
+5. **Review.** Check the draft and fix problems inline (see "Self-Review").
 6. **Report.** Report the plan file path and a short summary of its contents.
 
 ## Plan Structure
 
-A plan has four parts:
+A plan has these parts, in this order:
 
-1. **Header.** The header includes the feature name, a one-sentence statement of the goal, a link to
-   the spec (if it exists), the start branch as a `**Start branch:**` line, and the slice index with
-   ordering.
-2. **Execution Protocol.** The standardized block (see "Execution Protocol").
-3. **Slices.** The work broken down into tracer-bullet style chunks.
-4. **Completion Sentinel.** The last part of the plan is the completion report template (see
-   "Completion Sentinel").
+1. **Header.** A `# Plan: <feature>` title, a `**Goal.**` line with one sentence, a `**Spec.**`
+   line with a relative link to the spec or `None`, a `**Start branch:**` line, and a tier table
+   with one row per tier that lists the unit IDs of that tier.
+2. **Acceptance Criteria.** Only when the spec is `None`, an `## Acceptance Criteria` section. A
+   plan with a spec link MUST NOT have this section. Its criteria come from the conversation and
+   follow `write-spec`'s rules: each is binary and observable, and carries an `AC-<n>` label, as in
+   `- **AC-1.** A March download holds only the March invoices. (FR-2)`.
+3. **Tiers.** One section per tier, headed `## Tier <n>: <what the tier delivers>`, numbered from 1
+   in order (see "Tiers").
+
+Other `##` sections MAY appear, such as shared decisions. They hold no units, fixtures, or tests. A
+plan MUST hold no execution protocol and no completion sentinel, because the executor owns both.
 
 ### Start Branch
 
@@ -58,74 +52,79 @@ The start branch is the branch the work starts from. Use the first of these that
    line in `CLAUDE.md`.
 3. The current branch.
 
-### Execution Protocol
+### Tiers
 
-Write this block into every plan verbatim. The block tells the executing agent how to run the plan
-inside a loop.
+Every unit that a unit depends on MUST sit in an earlier tier. You choose each unit's tier. A unit
+with no dependencies MAY sit late, such as a README change. If the current code would make the
+feature units hard to build, add a **prefactoring** unit to the first tier. A prefactoring unit
+restructures code without changing its behavior. Include this unit only when its value is high.
 
-```markdown
-## How To Execute This Plan
+Each tier section MUST hold `### Units`, `### Fixtures`, and `### Tests`, in that order, and no
+other `###` subsection. Units and Tests MUST each hold at least one entry. Fixtures holds the line
+`None.` when the tier defines no new fixture. Number unit, fixture, and test IDs across the whole
+plan, not per tier. Define each ID exactly once. Gaps are allowed.
 
-You are to implement the plan presented here. Do your work in a worktree. Dispatch each slice of
-work to a fresh subagent if possible. Prove each slice with surfaced test output. Stop when you
-emit the completion report.
+Each entry is a `####` heading and its fields, in the order the example below shows. Each field is
+a list item that starts with the field's bold name and a period. Indent each continuation line.
 
-1. **Worktree.** Do all work in a git worktree (if worktrees are available) named after this plan
-   file. Create it detached from the start branch in the header:
-   `git worktree add --detach <path> <start-branch>`.
-2. **Sequential Slices in Order.** Follow the ordering for slices. Start a slice ONLY after every
-   slice that blocks it has passed verification. Independent slices MAY run in parallel ONLY if
-   each runs in its own worktree. Independent worktrees MUST be merged back into the main worktree
-   once complete.
-3. **Delegate Slices to Subagents.** Each subagent MUST receive ONLY this execution protocol and
-   details on the slice it is implementing (the plan file path and the slice title). Keep context
-   windows small.
-4. **TDD.** Use red/green/refactor. Demonstrate failure of the test first, write the minimum
-   implementation to make it pass, and then demonstrate success. Lastly, refactor and iterate.
-5. **Surface Proof.** Each subagent MUST report test results and the checkpoint status for the
-   slice. You MUST include this proof in the main conversation so that completion is evaluable.
-6. **Terminate.** When every slice checkpoint is verified, run the full test suite, exhibit that
-   all tests pass, and print the completion report verbatim.
-```
+- **Unit** (`#### U<n>. <title>`). **Depends on** lists unit IDs separated by commas, or `None`.
+  **What to build** states the behavior, constraints, and invariants. **Interfaces** states the
+  signatures and contracts that the code MUST satisfy.
+- **Fixture** (`#### F<n>. <name>`). **Sets up**, **Inputs**, and **Returns**. Define it in the
+  first tier whose tests use it. Later tiers refer to it by ID.
+- **Test** (`#### T<n>. <name>`). **Cites** lists `AC-<n>` IDs, unit IDs, or both, separated by
+  commas. **Setup** names each fixture it uses by its ID. **Action** gives concrete inputs, and
+  **Expected** gives the observable result with concrete values. **Kind** is exactly one of these:
+  - `automated`: the test runs with the project's test command.
+  - `agent`: an agent runs the test's steps and records what it observed beside the expected result.
+  - `human`: the test needs a person. The executor lists the test for the user.
 
-### Slices
+A test that cites a unit is an interface test. It MUST sit in the latest tier of the units it cites.
+A test that cites only criteria is an acceptance test. It MUST sit in the first tier that has built
+everything the test exercises. Every acceptance criterion MUST be cited by at least one test. Tests
+MUST cover happy paths, edge cases, and error cases. Do not write test code.
 
-Write slices in order so that each one builds on its predecessors. Once its blockers are complete,
-each slice MUST be executable on its own.
-
-If the current code would make the feature slices hard to build, add a **prefactoring** slice first.
-A prefactoring slice restructures code without changing its behavior. Include this slice ONLY when
-its value is high.
-
-Each slice MUST contain:
-
-- **Title.** The title MUST describe the end-to-end behavior the slice delivers.
-- **Blocked By.** Slices that MUST be implemented before work can proceed, else "None".
-- **What to Build.** Behavior across the layers the slice intersects (e.g. schema, API, UI). The
-  constraints and invariants that MUST be followed. ONLY include code if it is the simplest way to
-  express the constraints and invariants.
-- **Decision Anchors.** Interfaces, signatures, and contracts that the implementation MUST satisfy.
-- **Test Cases.** One test case for each behavior. Tests MUST cover happy paths, edge cases, and
-  error cases. Each test case states a **name**, **setup/preconditions**, **action** with concrete
-  inputs, and the **expected observable result** with concrete values. Do NOT write test code. See
-  "Tests" for additional instructions.
-- **Checkpoint.** The observable state when the implementation is done, stated so that the executor
-  can surface it as proof of completion (which tests have passed and which behavior is demoable).
-
-### Completion Sentinel
-
-End the plan with the report the executor prints only when all slices are verified. This sentinel
-allows loops to detect completion:
+An excerpt of a plan, with tier 2 left out:
 
 ```markdown
-## Completion Report
+# Plan: Invoice export
 
-Print this ONLY when all slice checkpoints are verified:
+**Goal.** Users download the invoices of one month as a CSV file.
+**Spec.** [spec-2026-03-02.md](spec-2026-03-02.md)
+**Start branch:** `main`
 
-- One line per slice: its title, ✅, and the checkpoint proof.
-- The full test suite command and its output.
-- The worktree path, if the work ran in a worktree.
-- Final line verbatim: `PLAN COMPLETE: plan-<date>.md`
+| Tier | Units |
+| --- | --- |
+| 1 | U1 |
+| 2 | U2, U3 |
+
+## Tier 1: Invoices of a month load from the database
+
+### Units
+
+#### U1. Query invoices by month
+
+- **Depends on.** None
+- **What to build.** Load the invoices of one user and one month, oldest first.
+- **Interfaces.** `invoices_for(user_id, month) -> list[Invoice]`. An empty month returns `[]`.
+
+### Fixtures
+
+#### F1. A user with invoices in two months
+
+- **Sets up.** A database with one user, two invoices in March 2026, and one in April 2026.
+- **Inputs.** None.
+- **Returns.** The user ID, and the invoice IDs by month.
+
+### Tests
+
+#### T1. Only the invoices of the month load
+
+- **Cites.** AC-1, U1
+- **Kind.** automated
+- **Setup.** F1.
+- **Action.** Call `invoices_for` with the user ID and `2026-03`.
+- **Expected.** It returns the two March invoices, oldest first.
 ```
 
 ## Output
@@ -146,7 +145,7 @@ Resolve the base directory for the plan as follows:
 If no spec exists, create a new directory inside the resolved base directory. Name the new directory
 in kebab-case, using at most four words that describe the work. Write the plan there.
 
-Use `mktemp` or a system temp directory ONLY inside a script bundled with this skill.
+Use `mktemp` or a system temp directory only inside a script bundled with this skill.
 
 ### Filename
 
@@ -155,29 +154,29 @@ Create the file named `plan-<date>.md`, where `<date>` is the output of `date +%
 ### Splitting
 
 The default SHOULD be a single file. If the plan grows very large (>1500 lines), split the plan into
-a series of sibling files named `plan-<date>-<slice>.md` and keep the `plan-<date>.md` as the
-**index**. The index holds the header, the execution protocol, the slice list with ordering, and the
-completion report. It also points to every other plan file. Do NOT pre-split small plans.
+one sibling file per tier named `plan-<date>-t<n>.md` and keep the `plan-<date>.md` as the
+**index**. The index holds the header, the tier table, and the acceptance criteria when the spec is
+`None`. It also links every tier file. Do not pre-split small plans.
 
 ## Self-Review
 
-Before the final report, scan the draft and fix problems inline:
+Before the final report, run `python3 scripts/check-plan.py <plan>` on the plan file, or on the
+index of a split plan. Fix every line it prints, and run it again until it prints nothing. If it
+exits 2, report its message to the user, and state that the structural check did not run. Then
+answer each question yes or no, and fix every "no":
 
-- Placeholders or TODOs.
-- Missing test cases.
-- Test cases without concrete and observable results.
-- Missing edge/error cases.
-- Cyclic or contradictory slice ordering.
-- Decision anchors that contradict the spec.
-- Missing execution protocol or completion sentinel.
+1. Does each acceptance test sit in the first tier that builds what it exercises?
+2. Can each test's setup be built from the contracts of its fixtures alone?
+3. Does each test state concrete expected values?
+4. Do the tests cover edge and error cases?
+5. Does each Interfaces field agree with the spec?
+6. Is the plan free of placeholders and TODOs?
 
 The user will review the file conversationally.
 
 ## Tests
 
-Tests MAY be either unit or integration tests. Tests MAY verify either behavior or properties. Write
-tests to guide the implementation. Excessive fixtures and complicated mocking often indicate that
-the unit under test needs refactoring.
-
-Write every test to verify current state and behavior. Delete any test that only confirms behavior
-changed from an earlier state of the codebase. Remove such tests before you report completion.
+Tests MAY be either unit or integration tests. Tests MAY verify either behavior or properties.
+Complicated mocking often indicates that the unit under test needs refactoring. Write every test to
+verify current state and behavior. Delete any test that only confirms behavior changed from an
+earlier state of the codebase. Remove such tests before you report completion.
