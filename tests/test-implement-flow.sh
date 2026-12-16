@@ -1,10 +1,10 @@
-# Tests for run.py of the implement skill.
+# Tests for run.py of the implement-flow skill.
 
 . "$REPO/tests/plan-helpers.sh"
 
 # The only place that names the script, so that a port of the script changes only this helper.
 run_py() {
-  run python3 "$REPO/skills/implement/scripts/run.py" "$@"
+  run python3 "$REPO/skills/implement-flow/scripts/run.py" "$@"
 }
 
 # Builds $SANDBOX/proj, a repository on main with one commit, and changes into it. Its .gitignore
@@ -20,7 +20,7 @@ new_repo() {
   printf 'scratch/\n' > .gitignore
   git add README.md .gitignore
   git commit -q -m 'Add the README'
-  cp "$REPO/tests/fixtures/implement/plan-2026-12-09.md" \
+  cp "$REPO/tests/fixtures/implement-flow/plan-2026-12-09.md" \
     "$REPO/tests/fixtures/check-plan/spec-2026-12-08.md" "$dir/"
   WD=$PROJ/$dir
   WT=$WD/worktree
@@ -133,7 +133,7 @@ fake_review() {
   label=${STEP%-*}
   name=$(printf '%s' "$label" | tr - _)
   variant=REVIEW_$name
-  variant=$REPO/tests/fixtures/implement/reviews/${!variant:-${REVIEW:-clean}}
+  variant=$REPO/tests/fixtures/implement-flow/reviews/${!variant:-${REVIEW:-clean}}
   change=FIX_CHANGE_$name
   change=${!change:-${FIX_CHANGE:-1}}
   dir=$(key PROMPT)
@@ -388,7 +388,7 @@ test_failed_probe_stops_the_run() {
   assert_contains "$(key REASON)" fix-review
   assert_eq "$WD/logs/probe.jsonl" "$(key DETAIL)"
   case $(key NEXT) in
-    *"Then run /implement $WD/plan-2026-12-09.md.") ;;
+    *"Then run /implement-flow $WD/plan-2026-12-09.md.") ;;
     *) fail "NEXT does not end with the plan: $(key NEXT)" ;;
   esac
   assert_eq '- **Status:** stopped at `probe`' "$(grep '^- \*\*Status:\*\*' "$LOG")"
@@ -562,7 +562,7 @@ snapshot() {
 # Runs triage.py summary on the review variant $1.
 variant_summary() {
   run python3 "$REPO/skills/validate-review/scripts/triage.py" summary \
-    "$REPO/tests/fixtures/implement/reviews/$1"
+    "$REPO/tests/fixtures/implement-flow/reviews/$1"
   assert_status 0
 }
 
@@ -575,7 +575,7 @@ test_full_run_follows_the_step_order() {
   new_run
   ON_STEP=collect_steps
   drive_to done
-  assert_eq "$(cat "$REPO/tests/fixtures/implement/steps.txt")" "$(cat "$SANDBOX/steps")"
+  assert_eq "$(cat "$REPO/tests/fixtures/implement-flow/steps.txt")" "$(cat "$SANDBOX/steps")"
   assert_eq "$(printf '%s-gate ok\n' t1-implementation t1-fixtures t1-tests t2-implementation \
     t2-tests final-r1)" "$(rows | grep -e '-gate ')"
   assert_eq '- **Status:** complete' "$(grep '^- \*\*Status:\*\*' "$LOG")"
@@ -750,7 +750,7 @@ test_review_dir_is_the_highest_new_one() {
   new_run
   drive_to t1-implementation-review
   mkdir -p "$WD/reviews/01-t1-implementation" "$WD/reviews/02-t1-implementation"
-  cp "$REPO/tests/fixtures/implement/reviews/clean/report.md" "$WD/reviews/02-t1-implementation/"
+  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/reviews/02-t1-implementation/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
@@ -764,7 +764,7 @@ test_review_dir_in_a_work_dir_named_reviews() {
   new_run scratch/reviews
   drive_to t1-implementation-review
   mkdir "$WD/01-t1-implementation"
-  cp "$REPO/tests/fixtures/implement/reviews/clean/report.md" "$WD/01-t1-implementation/"
+  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/01-t1-implementation/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
@@ -1241,8 +1241,8 @@ test_gate_stops_on_an_unknown_severity() {
 test_gate_stops_on_a_queued_row() {
   new_run
   drive_to t1-implementation-fixes-commit
-  cp "$REPO/tests/fixtures/implement/reviews/queued/validation.md" \
-    "$REPO/tests/fixtures/implement/reviews/queued/fixes.md" "$WD/reviews/01-t1-implementation/"
+  cp "$REPO/tests/fixtures/implement-flow/reviews/queued/validation.md" \
+    "$REPO/tests/fixtures/implement-flow/reviews/queued/fixes.md" "$WD/reviews/01-t1-implementation/"
   advance
   next_step
   assert_stopped
@@ -1368,7 +1368,7 @@ test_kill_between_any_two_commands() {
   new_run
   ON_STEP=resume_and_collect
   drive_to done
-  assert_eq "$(cat "$REPO/tests/fixtures/implement/steps.txt")" "$(cat "$SANDBOX/steps")"
+  assert_eq "$(cat "$REPO/tests/fixtures/implement-flow/steps.txt")" "$(cat "$SANDBOX/steps")"
 }
 
 test_resume_refuses_a_missing_worktree() {
@@ -1704,7 +1704,7 @@ test_plan_change_that_fails_check_plan_stops() {
 
 test_reverted_plan_change_resumes() {
   change_header
-  cp "$REPO/tests/fixtures/implement/plan-2026-12-09.md" "$WD/"
+  cp "$REPO/tests/fixtures/implement-flow/plan-2026-12-09.md" "$WD/"
   run_py resume "$LOG"
   assert_status 0
   assert_eq RESULT=ok "$stdout"
@@ -1885,4 +1885,50 @@ test_batch_holds_every_item() {
   assert_word "$agents" 1
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
+}
+
+# Prints one "KEY: x" line per key of the Return Format block of the brief $1.
+brief_lines() {
+  awk '/^## Return Format/ { on = 1 } on && /^```text/ { block = 1; next } block && /^```/ { exit }
+    block' "$REPO/skills/implement-flow/$1.md" | sed -n 's/^\([A-Z][A-Z_]*\):.*/\1: x/p'
+}
+
+# Records each result after $1 for the current step, with the lines of the brief $1, and restores
+# the log after each. Fails unless record takes the lines.
+record_brief() {
+  local brief=$1 result
+  shift
+  brief_lines "$brief" > "$SANDBOX/.brief"
+  [ -s "$SANDBOX/.brief" ] || fail "$brief.md has no keys in its Return Format block"
+  save_log
+  for result in "$@"; do
+    run_py record "$LOG" "$STEP" "$result" < "$SANDBOX/.brief"
+    assert_status 0
+    case $stdout in
+      *'the details lack'*) fail "record refuses $brief.md's lines for $result: $stdout" ;;
+    esac
+    cp "$SANDBOX/saved-log" "$LOG"
+  done
+}
+
+# T14: each brief returns every key that record requires of the kind it serves.
+test_brief_return_formats_hold_the_keys_of_results() {
+  new_run
+  drive_to t1-U1
+  record_brief IMPLEMENTER ok red blocked
+  drive_to t1-fixtures
+  record_brief FIXTURES ok red blocked
+  drive_to t1-interface
+  record_brief INTERFACE done
+  drive_to t1-tests
+  record_brief TESTER ok red needs-fixture blocked
+  cp "$LOG" "$SANDBOX/before-red"
+  rec red 'TESTS: python3 -m unittest tests.t1'
+  assert_status 0
+  next_step
+  assert_eq t1-tests-triage "$STEP"
+  record_brief TRIAGE ok red deviation blocked
+  cp "$SANDBOX/before-red" "$LOG"
+  drive_to t1-T3
+  record_brief AGENT-TEST ok mismatch
 }

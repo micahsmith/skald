@@ -8,10 +8,10 @@ import json
 import os
 import sys
 
-# Importing run.py would otherwise leave a __pycache__ in the skill folder.
+# Importing flow.py would otherwise leave a __pycache__ in the skill folder.
 sys.dont_write_bytecode = True
 
-from run import SKILLS
+from flow import SKILLS
 
 log, child_status = sys.argv[1], int(sys.argv[2])
 logs = os.path.dirname(log)
