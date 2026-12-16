@@ -39,6 +39,8 @@ SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 PLAN_NAME = re.compile(r"^plan-(\d{4}-\d{2}-\d{2})\.md$")
 BRANCH_LINE = re.compile(r"^`([^`]+)` in `worktree/`, from `[^`]*` at `([^`]+)`$")
 WHOLE_SUITE = ("baseline", "suite", "final-suite")
+ROUNDS = tuple(f"final-r{number}" for number in range(1, flow.FINAL_ROUNDS + 1))
+CHECK = "final-check"
 # The step IDs of the stream that owns each kind of hash key of tier n, after "t<n>-".
 STREAM_STEPS = {
     "table": r"U\d+|implementation-.+",
@@ -122,7 +124,7 @@ class Run(flow.Run):
             end = yield from stream(self, tier, "tests", end)
         yield Step("suite", "run-tests", [("TESTS", self.suite)])
         yield flow.commit_step("suite-commit", "suite: test fixes")
-        yield from flow.final_rounds(self, self.start)
+        yield from flow.loop(self, ROUNDS, CHECK, self.start)
 
     def review_prompt(self, label, base, floor):
         prompt = f"/{self.skill_names()[0]} {self.branch} {base} --work-dir {self.work_dir}"
@@ -149,6 +151,8 @@ class Run(flow.Run):
                           f"{self.start}..{self.last_commit()}")
         lines += ["", "### Commits", ""] + (log.splitlines() or ["None."])
         lines += ["", "### Review Rows Below Major", ""] + flow.rows_below_major(self)
+        lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
+            self, CHECK, f"in {self.tree}")
         removed = [value for row in self.log.rows if row.step.endswith("-triage")
                    for value in row.values("REMOVED")]
         lines += ["", "### Removed Test Cases", ""] + (
@@ -171,12 +175,6 @@ class Run(flow.Run):
         suite = [row for row in self.log.rows if row.step in WHOLE_SUITE][-1]
         outcome = "ok" if self.passed(suite.step) else suite.result
         lines += ["", "### Last Whole-Suite Run", "", f"{suite.step}: {outcome}"]
-        uncovered = [git_or_fail(self.tree, "rev-parse", "--short", row.commit)
-                     for row in uncovered_commits(self)]
-        if uncovered:
-            lines += ["", "### Unreviewed Commits", "", "No review covered "
-                      f"{'this commit' if len(uncovered) == 1 else 'these commits'}: "
-                      f"{', '.join(f'`{commit}`' for commit in uncovered)}."]
         lines += ["", "Nothing was pushed or merged."]
         return "\n".join(lines) + "\n"
 
@@ -247,20 +245,6 @@ def interface_file(run, tier):
 
 def agent_record(run, ident):
     return os.path.join(run.work_dir, "agent-tests", ident + ".md")
-
-
-def uncovered_commits(run):
-    """Returns the commit rows that no review covered: the commits of
-    final round 3 when its fixes.md has a fixed Blocking or Major row, and an ok
-    final-suite-commit."""
-    label = f"final-r{flow.FINAL_ROUNDS}"
-    rows = flow.round_commits(run, label)
-    if rows and not flow.fixed_major(run, label):
-        rows = []
-    final_suite = run.latest("final-suite-commit")
-    if final_suite and final_suite.result == "ok":
-        rows.append(final_suite)
-    return rows
 
 
 def command_resume(log_path):

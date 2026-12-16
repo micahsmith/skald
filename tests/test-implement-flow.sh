@@ -677,7 +677,7 @@ test_review_prompts_name_labels_and_bases() {
   bases=("$START" "$(commit_of t1-implementation-fixes-commit)" \
     "$(commit_of t1-fixtures-fixes-commit)" "$(commit_of t1-tests-fixes-commit)" \
     "$(commit_of t2-implementation-fixes-commit)" "$START")
-  assert_eq "$(printf '%s-review\n' "${labels[@]}")" \
+  assert_eq "$(printf '%s-review\n' "${labels[@]}" final-check)" \
     "$(awk '$1 ~ /-review$/ { print $1 }' "$SANDBOX/prompts")"
   for i in 0 1 2 3 4 5; do
     label=${labels[$i]}
@@ -688,7 +688,9 @@ test_review_prompts_name_labels_and_bases() {
     assert_same_commit "${bases[$i]}" "$base"
     dir=$WD/reviews/0$((i + 1))-$label
     assert_eq "/code-skillset:validate-review $dir" "$(prompt_of "$label-validate")"
-    assert_eq "/code-skillset:fix-review --auto $dir" "$(prompt_of "$label-fix")"
+    floor=
+    [ "$label" != final-r1 ] || floor=' --min-sev Major'
+    assert_eq "/code-skillset:fix-review --auto$floor $dir" "$(prompt_of "$label-fix")"
   done
 }
 
@@ -1750,11 +1752,6 @@ step_after() {
   awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
 }
 
-# Prints the short sha of the commit that the newest row of step $1 records.
-short_of() {
-  git -C "$WT" rev-parse --short "$(commit_of "$1")"
-}
-
 # Prints each line of stdout that says that no review covered a commit.
 uncovered_lines() {
   grep -i 'no review covered' <<< "$stdout" || true
@@ -1805,7 +1802,7 @@ three_rounds() {
 
 test_loop_ends_after_round_3() {
   three_rounds
-  assert_eq "$(printf 'final-r%s-review\n' 1 2 3)" \
+  assert_eq "$(printf 'final-%s-review\n' r1 r2 r3 check)" \
     "$(awk '$1 ~ /^final-.*-review$/ { print $1 }' "$SANDBOX/steps")"
   assert_eq "$(printf 'final-r%s-gate ok\n' 1 2 3)" "$(rows | grep '^final-.*-gate ')"
   assert_same_commit "$START" "$(base_of final-r1-review)"
@@ -1815,18 +1812,24 @@ test_loop_ends_after_round_3() {
   assert_eq final-suite "$(step_after final-r3-fixes-commit)"
 }
 
-test_batch_names_uncovered_round_3_commits() {
-  three_rounds
-  run_py batch "$LOG"
-  assert_status 0
-  assert_word "$(uncovered_lines)" "$(short_of final-r3-fixes-commit)"
-  case $(uncovered_lines) in
-    *"$(short_of final-r2-fixes-commit)"*) fail "round 2's commit is named as uncovered" ;;
-  esac
+# Prints the lines of the batch section "Final Check Issues" in stdout, after its heading.
+final_check_issues() {
+  awk '$0 == "### Final Check Issues" { on = 1; next } on && /^### / { exit } on' <<< "$stdout"
 }
 
-test_batch_names_a_final_suite_commit() {
+test_round_3_commits_reach_the_final_check() {
+  three_rounds
+  assert_eq final-check-review "$(step_after final-suite-commit)"
+  assert_same_commit "$(commit_of final-r2-fixes-commit)" "$(base_of final-check-review)"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq '' "$(uncovered_lines)"
+  assert_contains "$(final_check_issues)" None.
+}
+
+test_final_suite_commit_reaches_the_final_check() {
   new_run
+  ON_STEP=collect_steps_and_prompts
   drive_to final-suite
   rec red
   assert_status 0
@@ -1837,9 +1840,11 @@ test_batch_names_a_final_suite_commit() {
   assert_status 0
   drive_to done
   assert_eq 'final-suite-commit ok' "$(rows | grep '^final-suite-commit ')"
+  assert_eq final-check-review "$(step_after final-suite-commit)"
+  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$(base_of final-check-review)"
   run_py batch "$LOG"
   assert_status 0
-  assert_word "$(uncovered_lines)" "$(short_of final-suite-commit)"
+  assert_eq '' "$(uncovered_lines)"
 }
 
 test_batch_has_no_uncovered_note_otherwise() {
@@ -1886,6 +1891,7 @@ test_batch_holds_every_item() {
   assert_contains "$t5" 'The output matches the output that the section shows.'
   agents=$(grep -F 'agent-tests/T3.md' <<< "$stdout") || fail "no line links agent-tests/T3.md"
   assert_word "$agents" 1
+  assert_eq None. "$(final_check_issues | grep -v '^$')"
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
 }

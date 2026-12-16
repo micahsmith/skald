@@ -49,4 +49,6 @@ final-r1-tests run-tests
 final-r1-fixes-commit commit
 final-suite run-tests
 final-suite-commit commit
+final-check-review child
+final-check-validate child
 done
