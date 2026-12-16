@@ -14,7 +14,7 @@ setup_scripts() {
   WT=$SANDBOX/wt
   WD=$SANDBOX/wd
   PROBE_LOG=$WD/logs/probe.jsonl
-  CHILD_LOG=$WD/logs/t1-implementation-review.json
+  CHILD_LOG=$WD/logs/t1-tier-review.json
   git init -q "$WT"
   mkdir -p "$SANDBOX/bin"
   ln -s "$REPO/tests/fixtures/implement-flow/fake-claude" "$SANDBOX/bin/claude"

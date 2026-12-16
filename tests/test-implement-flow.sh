@@ -601,8 +601,7 @@ test_full_run_follows_the_step_order() {
   ON_STEP=collect_steps
   drive_to done
   assert_eq "$(cat "$REPO/tests/fixtures/implement-flow/steps.txt")" "$(cat "$SANDBOX/steps")"
-  assert_eq "$(printf '%s-gate ok\n' t1-implementation t1-fixtures t1-tests t2-implementation \
-    t2-tests final-r1)" "$(rows | grep -e '-gate ')"
+  assert_eq "$(printf '%s-gate ok\n' t1-tier t2-tier final-r1)" "$(rows | grep -e '-gate ')"
   assert_eq '- **Status:** complete' "$(grep '^- \*\*Status:\*\*' "$LOG")"
 }
 
@@ -613,11 +612,6 @@ test_step_keys_match_their_kind() {
   drive_to t1-implementation-commit
   assert_eq MESSAGE "$(kind_keys)"
   assert_eq 't1-implementation: Words are split, counted, and ranked' "$(key MESSAGE)"
-  drive_to t1-implementation-fix
-  assert_eq 'PROMPT LOG' "$(kind_keys)"
-  assert_eq "$WD/logs/t1-implementation-fix.json" "$(key LOG)"
-  drive_to t1-implementation-tests
-  assert_eq TESTS "$(kind_keys)"
   drive_to t1-fixtures
   assert_eq 'TIER PLAN_FILE' "$(kind_keys)"
   assert_eq 1 "$(key TIER)"
@@ -631,6 +625,11 @@ test_step_keys_match_their_kind() {
   assert_eq T3 "$(key TEST)"
   assert_eq "$WD/interfaces/t1.md" "$(key INTERFACES)"
   assert_eq "$WD/agent-tests/T3.md" "$(key OUTPUT)"
+  drive_to t1-tier-fix
+  assert_eq 'PROMPT LOG' "$(kind_keys)"
+  assert_eq "$WD/logs/t1-tier-fix.json" "$(key LOG)"
+  drive_to t1-tier-tests
+  assert_eq TESTS "$(kind_keys)"
   drive_to t2-tests
   assert_eq 'TIER PLAN_FILE INTERFACES FIXTURES' "$(kind_keys)"
   assert_eq "$WD/interfaces/t1.md, $WD/interfaces/t2.md" "$(key INTERFACES)"
@@ -642,10 +641,9 @@ test_commit_messages_name_the_stream_and_the_step_title() {
   drive_to done
   t1='Words are split, counted, and ranked'
   t2='wordstats prints a report, and the README documents it'
-  assert_eq "$(printf '%s\n' "t1-implementation: $t1" 't1-implementation: review fixes' \
-    "t1-fixtures: $t1" 't1-fixtures: review fixes' "t1-tests: $t1" 't1-tests: review fixes' \
-    "t2-implementation: $t2" 't2-implementation: review fixes' "t2-tests: $t2" \
-    't2-tests: review fixes' 'final-r1: review fixes')" \
+  assert_eq "$(printf '%s\n' "t1-implementation: $t1" "t1-fixtures: $t1" "t1-tests: $t1" \
+    't1-tier: review fixes' "t2-implementation: $t2" "t2-tests: $t2" 't2-tier: review fixes' \
+    'final-r1: review fixes')" \
     "$(git log --reverse --format=%s "$START..feature/wordstats")"
   assert_eq "$(printf '%s\n' 'suite-commit empty' 'final-suite-commit empty')" \
     "$(rows | grep -e '^suite-commit ' -e '^final-suite-commit ')"
@@ -657,7 +655,7 @@ test_commit_rows_store_full_shas() {
   assert_eq "$(git -C "$WT" rev-parse feature/wordstats)" "$(commit_of final-r1-fixes-commit)"
 }
 
-test_empty_stream_commit_skips_its_checkpoint() {
+test_empty_stream_commit_goes_on_to_the_next_stream() {
   new_run
   drive_to t1-U1
   rec ok 'TESTS: none'
@@ -674,6 +672,25 @@ test_empty_stream_commit_skips_its_checkpoint() {
   assert_eq 't1-implementation-commit empty' "$(rows | grep '^t1-implementation-commit ')"
   next_step
   assert_eq t1-fixtures "$STEP"
+}
+
+test_tier_without_a_commit_skips_its_checkpoint() {
+  new_run
+  drive_to t1-U1
+  until [ "$STEP" = t2-U3 ]; do
+    case $STEP in
+      t1-tier-* | stopped | done) fail "the run reached $STEP: $(rows)" ;;
+    esac
+    case $(key KIND) in
+      unit | tests) rec ok 'TESTS: none' ;;
+      fixtures) rec ok 'FILES: none' 'TESTS: none' ;;
+      *) advance ;;
+    esac
+    assert_status 0
+    next_step
+  done
+  assert_eq "$(printf 't1-%s-commit empty\n' implementation fixtures tests)" \
+    "$(rows | grep '^t1-.*-commit ')"
 }
 
 test_commit_records_a_newer_head() {
@@ -696,13 +713,11 @@ test_review_prompts_name_labels_and_bases() {
   new_run
   ON_STEP=collect_prompts
   drive_to done
-  labels=(t1-implementation t1-fixtures t1-tests t2-implementation t2-tests final-r1)
-  bases=("$START" "$(commit_of t1-implementation-fixes-commit)" \
-    "$(commit_of t1-fixtures-fixes-commit)" "$(commit_of t1-tests-fixes-commit)" \
-    "$(commit_of t2-implementation-fixes-commit)" "$START")
+  labels=(t1-tier t2-tier final-r1)
+  bases=("$START" "$(commit_of t1-tier-fixes-commit)" "$START")
   assert_eq "$(printf '%s-review\n' "${labels[@]}" final-check)" \
     "$(awk '$1 ~ /-review$/ { print $1 }' "$SANDBOX/prompts")"
-  for i in 0 1 2 3 4 5; do
+  for i in 0 1 2; do
     label=${labels[$i]}
     prompt=$(prompt_of "$label-review")
     base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
@@ -719,16 +734,16 @@ test_review_prompts_name_labels_and_bases() {
 
 test_review_base_skips_an_empty_fixes_commit() {
   new_run
-  FIX_CHANGE_t1_implementation=0
-  drive_to t1-fixtures-review
-  assert_eq 't1-implementation-fixes-commit empty' "$(rows | grep '^t1-implementation-fixes-commit ')"
-  assert_same_commit "$(commit_of t1-implementation-commit)" \
+  FIX_CHANGE_t1_tier=0
+  drive_to t2-tier-review
+  assert_eq 't1-tier-fixes-commit empty' "$(rows | grep '^t1-tier-fixes-commit ')"
+  assert_same_commit "$(commit_of t1-tests-commit)" \
     "$(printf '%s\n' "$(key PROMPT)" | awk '{ print $3 }')"
 }
 
 test_spec_none_passes_spec_none() {
   nospec_run
-  drive_to t1-implementation-review
+  drive_to t1-tier-review
   assert_eq none "$(key SPEC)"
   assert_contains "$(key PROMPT)" "--spec none --plan"
   assert_contains "$(key PROMPT)" "--plan $WD/plan-2026-12-09.md"
@@ -755,8 +770,8 @@ test_fixture_entry_under_tests_adds_the_fixtures_step() {
 
 test_review_tests_list_each_command_once() {
   new_run
-  REVIEW_t1_implementation=tests-lines
-  drive_to t1-implementation-tests
+  REVIEW_t1_tier=tests-lines
+  drive_to t1-tier-tests
   assert_eq "$(printf '%s\n' 'python3 -m unittest tests.a' 'python3 -m unittest tests.b' \
     "grep -c 'a\\|b' log.txt")" \
     "$(keys TESTS)"
@@ -764,40 +779,40 @@ test_review_tests_list_each_command_once() {
 
 test_review_tests_without_commands_are_skipped() {
   new_run
-  REVIEW_t1_implementation=no-tests
-  drive_to t1-implementation-fix
+  REVIEW_t1_tier=no-tests
+  drive_to t1-tier-fix
   advance
   next_step
-  assert_eq t1-implementation-fixes-commit "$STEP"
-  grep -q -x -F '| t1-implementation-tests | 1 | ok | | TESTS: none |' "$LOG" ||
-    fail "the log lacks the t1-implementation-tests row: $(rows)"
+  assert_eq t1-tier-fixes-commit "$STEP"
+  grep -q -x -F '| t1-tier-tests | 1 | ok | | TESTS: none |' "$LOG" ||
+    fail "the log lacks the t1-tier-tests row: $(rows)"
 }
 
 test_review_dir_is_the_highest_new_one() {
   new_run
-  drive_to t1-implementation-review
-  mkdir -p "$WD/reviews/01-t1-implementation" "$WD/reviews/02-t1-implementation"
-  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/reviews/02-t1-implementation/"
+  drive_to t1-tier-review
+  mkdir -p "$WD/reviews/01-t1-tier" "$WD/reviews/02-t1-tier"
+  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/reviews/02-t1-tier/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
   next_step
-  assert_contains "$(grep '^| t1-implementation-review |' "$LOG")" \
-    'REVIEW: reviews/02-t1-implementation'
-  assert_eq "/code-skillset:validate-review $WD/reviews/02-t1-implementation" "$(key PROMPT)"
+  assert_contains "$(grep '^| t1-tier-review |' "$LOG")" \
+    'REVIEW: reviews/02-t1-tier'
+  assert_eq "/code-skillset:validate-review $WD/reviews/02-t1-tier" "$(key PROMPT)"
 }
 
 test_review_dir_in_a_work_dir_named_reviews() {
   new_run scratch/reviews
-  drive_to t1-implementation-review
-  mkdir "$WD/01-t1-implementation"
-  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/01-t1-implementation/"
+  drive_to t1-tier-review
+  mkdir "$WD/01-t1-tier"
+  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/01-t1-tier/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
   next_step
-  assert_contains "$(grep '^| t1-implementation-review |' "$LOG")" 'REVIEW: 01-t1-implementation'
-  assert_eq "/code-skillset:validate-review $WD/01-t1-implementation" "$(key PROMPT)"
+  assert_contains "$(grep '^| t1-tier-review |' "$LOG")" 'REVIEW: 01-t1-tier'
+  assert_eq "/code-skillset:validate-review $WD/01-t1-tier" "$(key PROMPT)"
 }
 
 test_split_plan_names_its_tier_files() {
@@ -831,7 +846,7 @@ test_batch_prints_the_final_batch() {
   assert_eq '## Final Batch' "$(sed -n 1p <<< "$stdout")"
   assert_contains "$stdout" feature/wordstats
   assert_contains "$stdout" "$WD/worktree"
-  assert_eq 11 "$(git rev-list --count "$START..feature/wordstats")"
+  assert_eq 8 "$(git rev-list --count "$START..feature/wordstats")"
   for sha in $(git rev-list "$START..feature/wordstats"); do
     assert_word "$stdout" "$(git rev-parse --short "$sha")"
   done
@@ -999,17 +1014,17 @@ test_agent_test_mismatch_goes_to_triage_then_the_test_again() {
 
 test_review_tests_red_go_to_triage_then_stop() {
   new_run
-  drive_to t1-implementation-tests
+  drive_to t1-tier-tests
   rec red
   assert_status 0
   next_step
-  assert_eq t1-implementation-tests-triage "$STEP"
-  assert_eq t1-implementation-tests "$(key FOR)"
+  assert_eq t1-tier-tests-triage "$STEP"
+  assert_eq t1-tier-tests "$(key FOR)"
   assert_eq 'python3 -m unittest tests.test_sty' "$(keys TESTS)"
   rec red
   assert_status 0
   next_step
-  assert_eq t1-implementation-tests-triage "$STEP"
+  assert_eq t1-tier-tests-triage "$STEP"
   assert_eq 2 "$(key ATTEMPT)"
   rec red
   assert_status 0
@@ -1183,13 +1198,13 @@ test_removed_case_of_a_red_triage_reaches_the_batch() {
 # Ends the review child twice without a report, and checks the retry and the stop that follows.
 review_child_without_report() {
   new_run
-  drive_to t1-implementation-review
+  drive_to t1-tier-review
   prompt=$(key PROMPT)
   rec done
   assert_status 0
   assert_eq RESULT=failed "$stdout"
   next_step
-  assert_eq t1-implementation-review "$STEP"
+  assert_eq t1-tier-review "$STEP"
   assert_eq 2 "$(key ATTEMPT)"
   assert_eq "$prompt" "$(key PROMPT)"
   rec done
@@ -1200,33 +1215,33 @@ review_child_without_report() {
 
 test_review_child_without_report_retries_then_stops() {
   review_child_without_report
-  assert_eq "$WD/logs/t1-implementation-review.json" "$(key DETAIL)"
+  assert_eq "$WD/logs/t1-tier-review.json" "$(key DETAIL)"
 }
 
 test_validate_with_an_open_verdict_fails() {
   new_run
   REVIEW=open
-  drive_to t1-implementation-validate
+  drive_to t1-tier-validate
   advance
   assert_eq RESULT=failed "$stdout"
   next_step
-  assert_eq t1-implementation-validate "$STEP"
+  assert_eq t1-tier-validate "$STEP"
   assert_eq 2 "$(key ATTEMPT)"
 }
 
 test_fix_with_an_in_progress_row_fails() {
   new_run
   REVIEW=in-progress
-  drive_to t1-implementation-fix
+  drive_to t1-tier-fix
   advance
   assert_eq RESULT=failed "$stdout"
 }
 
 test_validate_with_a_failing_summary_fails() {
   new_run
-  drive_to t1-implementation-validate
+  drive_to t1-tier-validate
   run python3 "$REPO/skills/validate-review/scripts/triage.py" summary \
-    "$WD/reviews/01-t1-implementation"
+    "$WD/reviews/01-t1-tier"
   assert_status 1
   rec done
   assert_status 0
@@ -1249,11 +1264,11 @@ test_interface_without_its_file_retries_then_stops() {
   assert_eq "$WD/interfaces/t1.md" "$(key DETAIL)"
 }
 
-# Reaches the gate of t1-implementation with a Major row, and checks the stop that follows.
+# Reaches the gate of t1-tier with a Major row, and checks the stop that follows.
 major_gate() {
   new_run
-  REVIEW_t1_implementation=major-blocked
-  drive_to t1-implementation-fixes-commit
+  REVIEW_t1_tier=major-blocked
+  drive_to t1-tier-fixes-commit
   advance
   next_step
   assert_stopped
@@ -1261,33 +1276,33 @@ major_gate() {
 
 test_gate_stops_on_a_major_row() {
   major_gate
-  assert_contains "$(key REASON)" 't1-implementation gate'
+  assert_contains "$(key REASON)" 't1-tier gate'
   assert_word "$(key REASON)" LOG-3
   assert_contains "$(key REASON)" Major
   assert_contains "$(key REASON)" blocked
-  assert_eq "$WD/reviews/01-t1-implementation" "$(key DETAIL)"
+  assert_eq "$WD/reviews/01-t1-tier" "$(key DETAIL)"
   assert_contains "$(key NEXT)" "In $WD/worktree"
-  assert_contains "$(key NEXT)" "/code-skillset:fix-review $WD/reviews/01-t1-implementation"
-  assert_eq 't1-implementation-gate stop' "$(rows | grep '^t1-implementation-gate ')"
+  assert_contains "$(key NEXT)" "/code-skillset:fix-review $WD/reviews/01-t1-tier"
+  assert_eq 't1-tier-gate stop' "$(rows | grep '^t1-tier-gate ')"
 }
 
 test_gate_stops_on_an_unknown_severity() {
   new_run
-  REVIEW_t1_implementation=unknown-severity
-  drive_to t1-implementation-fixes-commit
+  REVIEW_t1_tier=unknown-severity
+  drive_to t1-tier-fixes-commit
   advance
   next_step
   assert_stopped
-  assert_contains "$(key REASON)" 't1-implementation gate'
+  assert_contains "$(key REASON)" 't1-tier gate'
   assert_word "$(key REASON)" LOG-3
   assert_contains "$(key REASON)" Critical
 }
 
 test_gate_stops_on_a_queued_row() {
   new_run
-  drive_to t1-implementation-fixes-commit
+  drive_to t1-tier-fixes-commit
   cp "$REPO/tests/fixtures/implement-flow/reviews/queued/validation.md" \
-    "$REPO/tests/fixtures/implement-flow/reviews/queued/fixes.md" "$WD/reviews/01-t1-implementation/"
+    "$REPO/tests/fixtures/implement-flow/reviews/queued/fixes.md" "$WD/reviews/01-t1-tier/"
   advance
   next_step
   assert_stopped
@@ -1296,9 +1311,9 @@ test_gate_stops_on_a_queued_row() {
 
 test_gate_passes_below_major() {
   new_run
-  REVIEW_t1_implementation=below-major
-  drive_to t1-fixtures
-  assert_eq 't1-implementation-gate ok' "$(rows | grep '^t1-implementation-gate ')"
+  REVIEW_t1_tier=below-major
+  drive_to t2-U3
+  assert_eq 't1-tier-gate ok' "$(rows | grep '^t1-tier-gate ')"
 }
 
 # Records blocked for t1-U2, and checks the stop that follows.
@@ -1587,7 +1602,7 @@ test_child_stop_resumes_the_child() {
   review_child_without_report
   resume_run
   next_step
-  assert_eq t1-implementation-review "$STEP"
+  assert_eq t1-tier-review "$STEP"
   assert_eq child "$(key KIND)"
   assert_eq 1 "$(key ATTEMPT)"
 }
@@ -1597,25 +1612,25 @@ test_gate_stop_resumes_at_the_gate() {
   resume_run
   next_step
   assert_stopped
-  assert_eq 2 "$(rows | grep -c -x 't1-implementation-gate stop')"
+  assert_eq 2 "$(rows | grep -c -x 't1-tier-gate stop')"
 }
 
 test_passing_gate_commits_the_user_fixes() {
   major_gate
   printf 'accepted\n' > "$SANDBOX/reason"
   run python3 "$REPO/skills/validate-review/scripts/triage.py" set \
-    "$WD/reviews/01-t1-implementation" LOG-3 status=skipped reason=- < "$SANDBOX/reason"
+    "$WD/reviews/01-t1-tier" LOG-3 status=skipped reason=- < "$SANDBOX/reason"
   assert_status 0
   printf 'fix\n' > "$WT/user-fix.txt"
   resume_run
   next_step
-  assert_eq t1-implementation-user-commit "$STEP"
+  assert_eq t1-tier-user-commit "$STEP"
   assert_eq commit "$(key KIND)"
-  assert_eq 't1-implementation: fixes from the user' "$(key MESSAGE)"
+  assert_eq 't1-tier: fixes from the user' "$(key MESSAGE)"
   advance
-  user=$(commit_of t1-implementation-user-commit)
+  user=$(commit_of t1-tier-user-commit)
   assert_contains "$(commit_files "$user")" user-fix.txt
-  drive_to t1-fixtures-review
+  drive_to t2-tier-review
   assert_same_commit "$user" "$(printf '%s\n' "$(key PROMPT)" | awk '{ print $3 }')"
 }
 
@@ -1807,7 +1822,7 @@ test_round_2_base_is_round_1_head() {
   assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --no-fetch" \
     "$prompt"
   assert_eq 'suite-commit empty' "$(rows | grep '^suite-commit ')"
-  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$base"
+  assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$base"
 }
 
 test_loop_ends_without_a_commit() {
@@ -1859,7 +1874,7 @@ test_loop_ends_after_round_3() {
     "$(awk '$1 ~ /^final-.*-review$/ { print $1 }' "$SANDBOX/steps")"
   assert_eq "$(printf 'final-r%s-gate ok\n' 1 2 3)" "$(rows | grep '^final-.*-gate ')"
   assert_same_commit "$START" "$(base_of final-r1-review)"
-  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$(base_of final-r2-review)"
+  assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$(base_of final-r2-review)"
   assert_same_commit "$(commit_of final-r1-fixes-commit)" "$(base_of final-r3-review)"
   assert_contains "$(prompt_of final-r3-review)" '--label final-r3 '
   assert_eq final-suite "$(step_after final-r3-fixes-commit)"
@@ -1903,7 +1918,7 @@ test_final_suite_commit_reaches_the_final_check() {
   drive_to done
   assert_eq 'final-suite-commit ok' "$(rows | grep '^final-suite-commit ')"
   assert_eq final-check-review "$(step_after final-suite-commit)"
-  assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$(base_of final-check-review)"
+  assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$(base_of final-check-review)"
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
@@ -1911,7 +1926,7 @@ test_final_suite_commit_reaches_the_final_check() {
 
 test_batch_holds_every_item() {
   new_run
-  REVIEW_t1_implementation=below-major
+  REVIEW_t1_tier=below-major
   drive_to t1-tests
   rec red 'TESTS: python3 -m unittest tests.t1'
   assert_status 0
@@ -1927,7 +1942,7 @@ test_batch_holds_every_item() {
   for sha in $(git rev-list "$START..feature/wordstats"); do
     assert_word "$stdout" "$(git rev-parse --short "$sha")"
   done
-  status_md=reviews/01-t1-implementation/status.md
+  status_md=reviews/01-t1-tier/status.md
   assert_contains "$stdout" "$status_md"
   under=$(awk -v link="$status_md" 'index($0, link) { on = 1; next } on && /^(#|\[)/ { exit } on' \
     <<< "$stdout")

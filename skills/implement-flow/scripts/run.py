@@ -102,11 +102,11 @@ class Run(flow.Run):
                 if entry.kind == "U":
                     yield Step(prefix + entry.ident, "unit", [
                         ("TIER", number), ("UNIT", entry.ident), ("PLAN_FILE", plan_file)])
-            end = yield from stream(self, tier, "implementation", end)
+            yield stream_commit(tier, "implementation")
             if not tier.fixtures_none:
                 yield Step(prefix + "fixtures", "fixtures", [
                     ("TIER", number), ("PLAN_FILE", plan_file)])
-                end = yield from stream(self, tier, "fixtures", end)
+                yield stream_commit(tier, "fixtures")
             output = interface_file(self, tier)
             yield Step(prefix + "interface", "interface", [
                 ("TIER", number), ("RANGE", f"{self.start}..{self.last_commit()}"),
@@ -121,7 +121,8 @@ class Run(flow.Run):
                     yield Step(prefix + entry.ident, "agent-test", [
                         ("TEST", entry.ident), ("PLAN_FILE", plan_file),
                         ("INTERFACES", interfaces), ("OUTPUT", agent_record(self, entry.ident))])
-            end = yield from stream(self, tier, "tests", end)
+            yield stream_commit(tier, "tests")
+            end = yield from tier_checkpoint(self, tier, end)
         yield Step("suite", "run-tests", [("TESTS", self.suite)])
         yield flow.commit_step("suite-commit", "suite: test fixes")
         yield from flow.loop(self, ROUNDS, CHECK, self.start)
@@ -227,16 +228,21 @@ def plan_hashes(plan):
     return hashes
 
 
-def stream(run, tier, name, end):
-    """Yields the commit of a stream of the tier, then its checkpoint, whose review starts at end.
-    Returns the commit that ends the checkpoint, or end when the stream commit is empty."""
+def stream_commit(tier, name):
     label = f"t{tier.number}-{name}"
-    yield flow.commit_step(label + "-commit", f"{label}: {tier.title}")
-    commit = run.latest(label + "-commit")
-    if commit.result == "empty":
+    return flow.commit_step(label + "-commit", f"{label}: {tier.title}")
+
+
+def tier_checkpoint(run, tier, end):
+    """Yields the checkpoint of the tier, whose review starts at end. Returns the commit that ends
+    the checkpoint, or end when no stream commit of the tier made a commit."""
+    rows = [run.latest(f"t{tier.number}-{name}-commit")
+            for name in ("implementation", "fixtures", "tests")]
+    commits = [row.commit for row in rows if row and row.result == "ok"]
+    if not commits:
         return end
-    commits = yield from flow.checkpoint(run, label, end)
-    return commits[-1].commit if commits else commit.commit
+    fixes = yield from flow.checkpoint(run, f"t{tier.number}-tier", end)
+    return fixes[-1].commit if fixes else commits[-1]
 
 
 def interface_file(run, tier):

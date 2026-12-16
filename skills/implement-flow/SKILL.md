@@ -1,6 +1,6 @@
 ---
 name: implement-flow
-description: Runs a tiered plan on a new branch in a worktree, with blind tests and a review of each stream of each tier, and resumes a stopped or interrupted run.
+description: Runs a tiered plan on a new branch in a worktree, with blind tests and a review of each tier, and resumes a stopped or interrupted run.
 argument-hint: "<plan> [--branch <name>]"
 disable-model-invocation: true
 ---
