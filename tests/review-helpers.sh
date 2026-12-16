@@ -103,16 +103,15 @@ validate_fix_report() {
   assert_status 0
 }
 
-# Builds a review directory whose report holds SEC-1 (Major), DES-1 (Suggestion), and ODD-1 (severity
-# Critical), and confirms each issue as mechanical with low risk. The directory has no fixes.md. The
-# first call builds the repository with setup_repo, and each later call adds the next review
-# directory to it. Sets D and ABS_D.
+# Builds a review directory whose report holds SEC-1 (Major), DES-1 (Suggestion), and ODD-1
+# (Critical, an unknown severity that triage.py ranks as Major), and confirms each issue as
+# mechanical with low risk. The directory has no fixes.md. The first call builds the repository with
+# setup_repo, and each later call adds the next review directory to it. Sets D and ABS_D.
 validated_floor_report() {
   if [ -d "$SANDBOX/repo" ]; then
     cd "$SANDBOX/repo"
     local n=1
-    while [ -e "$(printf 'scratch/reviews/%02d-t1' "$n")" ]; do n=$((n + 1)); done
-    D=$(printf 'scratch/reviews/%02d-t1' "$n")
+    while printf -v D 'scratch/reviews/%02d-t1' "$n"; [ -e "$D" ]; do n=$((n + 1)); done
     ABS_D="$SANDBOX/repo/$D"
     mkdir -p "$D"
   else
@@ -120,12 +119,11 @@ validated_floor_report() {
   fi
   write_report "[SEC-1]|Token in logs|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
     "[ODD-1]|Retry count overflows|Critical"
-  run triage validate "$D"
-  assert_status 0
+  mkdir -p "$D/returns"
   confirmed SEC-1 mechanical low no a.sh
   confirmed DES-1 mechanical low no b.sh
   confirmed ODD-1 mechanical low no c.sh
-  run triage ingest "$D"
+  run triage validate "$D"
   assert_status 0
 }
 

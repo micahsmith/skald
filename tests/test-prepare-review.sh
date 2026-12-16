@@ -24,10 +24,10 @@ setup_repo() {
   W="$SANDBOX/repo/work"
 }
 
-# setup_repo, plus the branch feature, which leaves main with one commit that changes a.txt, and the
-# branch next, which leaves feature with one commit that adds b.txt. A last commit on
-# change/spec-flow adds feature/notes.txt, so the tree holds a folder named like the branch feature.
-# change/spec-flow stays checked out.
+# setup_repo, plus the branch feature, which starts at main and adds one commit that changes a.txt,
+# and the branch next, which starts at feature and adds one commit that creates b.txt. A last commit
+# on change/spec-flow adds feature/notes.txt, so the tree holds a folder named like the branch
+# feature. change/spec-flow stays checked out.
 setup_folder_branches() {
   setup_repo
   git checkout -q -b feature main
@@ -45,7 +45,7 @@ setup_folder_branches() {
 }
 
 # setup_repo, plus the review directories 01-a and 02-b, each with report.md, and the run folder
-# run-07-b, which holds run.md and an empty logs folder. Sets REVIEWS to W/reviews, which holds them.
+# run-07-b, which holds run.md and an empty logs folder. Sets REVIEWS to $W/reviews.
 setup_run_folder() {
   setup_repo
   REVIEWS=$W/reviews
