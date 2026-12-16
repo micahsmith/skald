@@ -41,3 +41,22 @@ assert_file_is() {
 assert_missing() {
   [ ! -e "$1" ] && [ ! -L "$1" ] || fail "$1 exists"
 }
+
+# Prints each sentence of the Markdown file $1 after its front matter, one per line, with runs of
+# spaces squeezed. A sentence ends at a period and a space, at a blank line, and before a heading, a
+# list item, a table row, or a fence.
+sentences() {
+  awk '
+    function flush() {
+      gsub(/[ \t]+/, " ", text)
+      n = split(text, parts, "[.] ")
+      for (i = 1; i <= n; i++) if (parts[i] ~ /[^ ]/) print parts[i]
+      text = ""
+    }
+    NR == 1 && $0 == "---" { front = 1; next }
+    front { if ($0 == "---") front = 0; next }
+    /^[ \t]*$/ || /^[ \t]*([-*+] |[0-9]+[.] |#|[|]|```|~~~)/ { flush() }
+    { text = text " " $0 }
+    END { flush() }
+  ' "$1"
+}

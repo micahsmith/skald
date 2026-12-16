@@ -204,3 +204,40 @@ test_tester_brief_asks_for_the_plan_id_in_a_comment() {
     *'in its name or'*) fail "TESTER.md lets a test name alone carry the plan test ID" ;;
   esac
 }
+
+# Fails unless $1 is a symlink with a relative target that resolves to the file $2.
+assert_relative_link() {
+  local target
+  [ -L "$1" ] || fail "$1 is not a symlink"
+  target=$(readlink "$1")
+  case $target in /*) fail "$1 links to the absolute path $target" ;; esac
+  [ -f "$2" ] || fail "$2 is not a file"
+  assert_eq "$2" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")"
+}
+
+# T12
+test_implement_flow_links_the_shared_files() {
+  local dir=$REPO/skills/implement-flow name
+  for name in flow.py child.sh probe.sh probe_check.py; do
+    assert_relative_link "$dir/scripts/$name" "$REPO/shared-scripts/$name"
+  done
+  assert_relative_link "$dir/TRIAGE.md" "$REPO/shared-scripts/TRIAGE.md"
+  [ -f "$dir/scripts/run.py" ] && [ ! -L "$dir/scripts/run.py" ] ||
+    fail "skills/implement-flow/scripts/run.py is not a regular file"
+}
+
+# Prints each line of tests/*.sh that matches the extended pattern $1, outside comment lines.
+code_lines() {
+  grep -n -E -e "$1" "$REPO"/tests/*.sh | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true
+}
+
+# T15: the pattern and the sample statements are built from pieces, so that this test does not match
+# itself.
+test_no_test_imports_a_run_script_or_the_shared_module() {
+  local statement='(^|[^[:alnum:]_])(import|from)[[:space:]]+' module='(run|flow)([^[:alnum:]_]|$)'
+  local pattern=$statement$module
+  printf '%s\n' "imp""ort run" "x; fr""om flow import Run" | grep -c -E -e "$pattern" |
+    grep -q -x 2 ||
+    fail "the pattern misses an import statement"
+  assert_eq '' "$(code_lines "$pattern")"
+}

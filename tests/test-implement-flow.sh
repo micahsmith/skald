@@ -1933,3 +1933,52 @@ test_brief_return_formats_hold_the_keys_of_results() {
   drive_to t1-T3
   record_brief AGENT-TEST ok mismatch
 }
+
+# T13
+test_probe_runs_through_the_links_and_leaves_no_bytecode() {
+  new_run
+  mkdir -p "$SANDBOX/bin"
+  ln -s "$REPO/tests/fixtures/implement-flow/fake-claude" "$SANDBOX/bin/claude"
+  PATH=$SANDBOX/bin:$PATH
+  local skills
+  skills=$(printf 'SKILL: code-skillset:%s\n' deep-review validate-review fix-review)
+  run bash "$REPO/skills/implement-flow/scripts/probe.sh" "$WT" "$WD" "$WD/logs/probe.jsonl"
+  assert_status 0
+  assert_eq "$skills" "$stdout"
+  cp -RL "$REPO/skills/implement-flow/scripts" "$SANDBOX/copy"
+  rm -rf "$SANDBOX/copy/__pycache__"
+  run env -u PYTHONDONTWRITEBYTECODE bash "$SANDBOX/copy/probe.sh" "$WT" "$WD" \
+    "$WD/logs/probe.jsonl"
+  assert_status 0
+  assert_eq "$skills" "$stdout"
+  assert_missing "$SANDBOX/copy/__pycache__"
+}
+
+# T16
+test_run_script_and_shared_module_parse_as_python_3_8_and_refuse_3_10() {
+  new_run
+  local file
+  for file in skills/implement-flow/scripts/run.py shared-scripts/flow.py; do
+    run python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 8))' \
+      "$REPO/$file"
+    assert_status 0
+  done
+  old_python
+  PYTHONPATH="$SANDBOX/py310" run_py next "$LOG"
+  assert_status 2
+  assert_contains "$stderr" 3.11
+}
+
+# T17
+test_stop_names_implement_flow() {
+  new_run
+  drive_to probe
+  rec failed 'REASON: no skill'
+  assert_status 0
+  next_step
+  assert_eq stopped "$STEP"
+  case $(key NEXT) in
+    *"Then run /implement-flow $WD/plan-2026-12-09.md.") ;;
+    *) fail "NEXT does not end with the /implement-flow command: $(key NEXT)" ;;
+  esac
+}

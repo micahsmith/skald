@@ -328,3 +328,86 @@ test_skill_names_the_keys_prep_prints() {
   assert_contains "$stdout" '=== report header ==='
   assert_contains "$skill" '=== report header ==='
 }
+
+# Prints the lines after the line "=== $1 ===" of the last run, up to the next line that starts with
+# "===".
+section() {
+  printf '%s\n' "$stdout" | awk -v h="=== $1 ===" '$0 == h { on = 1; next } on && /^===/ { exit } on'
+}
+
+# Fails unless the text $1 has a line equal to $2.
+assert_line() {
+  grep -q -x -F -e "$2" <<< "$1" || fail "$(printf 'expected the line %s in:\n%s' "$2" "$1")"
+}
+
+# T6
+test_floor_line_ends_the_header() {
+  setup_repo
+  run prep --work-dir "$W" --min-sev Major
+  assert_status 0
+  assert_eq '- **Floor:** Major' "$(header | tail -n 1)"
+  run prep --work-dir "$W"
+  assert_status 0
+  if header | grep -q '^- \*\*Floor:\*\*'; then
+    fail "$(printf 'the header without --min-sev has a Floor line:\n%s' "$(header)")"
+  fi
+}
+
+# T7
+test_bad_floor_creates_no_review_dir() {
+  setup_repo
+  run prep --work-dir "$W" --min-sev major
+  assert_status 1
+  assert_contains "$stderr" ERROR:
+  local severity
+  for severity in Blocking Major Suggestion Style; do
+    assert_contains "$stderr" "$severity"
+  done
+  assert_missing "$W/reviews"
+}
+
+# T9
+test_skill_states_the_floor_and_the_base() {
+  local skill=$REPO/skills/deep-review/SKILL.md hint
+  hint=$(grep '^argument-hint:' "$skill")
+  assert_contains "$hint" --min-sev
+  assert_contains "$hint" --base
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--base <dir>' "$skill" ||
+    fail "deep-review's SKILL.md has no caller option item for --base <dir>"
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--min-sev <severity>' "$skill" ||
+    fail "deep-review's SKILL.md has no caller option item for --min-sev <severity>"
+  assert_contains "$(cat "$skill")" 'Below floor'
+  sentences "$skill" | grep -F 'below the floor' | grep -F 'Below floor' | grep -q -i doubt ||
+    fail "no sentence of deep-review's SKILL.md drops a doubted candidate as Below floor"
+  sentences "$skill" | grep -i sort | grep -q 'False.*Below floor' ||
+    fail "no sort sentence of deep-review's SKILL.md names False before Below floor"
+}
+
+# T10
+test_branch_named_like_a_folder_works_as_target_and_base() {
+  setup_folder_branches
+  run prep --work-dir "$W" feature main
+  assert_status 0
+  assert_contains "$(section diffstat)" a.txt
+  assert_line "$(section 'changed files (name-status)')" "$(printf 'M\ta.txt')"
+  run prep --work-dir "$W" next feature
+  assert_status 0
+  assert_contains "$(section diffstat)" b.txt
+  assert_line "$(section 'changed files (name-status)')" "$(printf 'A\tb.txt')"
+}
+
+# T11
+test_run_folder_changes_neither_numbering_nor_search() {
+  setup_run_folder
+  local search folder="'$REVIEWS'"
+  search=$(awk '/^```/ { on = !on; next } on && index($0, "<folder>")' \
+    "$REPO/shared-blocks/find-review-dir.md")
+  [ -n "$search" ] || fail "shared-blocks/find-review-dir.md holds no search command"
+  search=${search//<folder>/$folder}
+  run bash -c "$search"
+  assert_status 0
+  assert_eq 02-b/report.md "$stdout"
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_eq "$W/reviews/03-change-spec-flow" "$(value REVIEW_DIR)"
+}

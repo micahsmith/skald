@@ -1222,3 +1222,81 @@ test_return_format_keys_match_return_keys() {
   done
   case $'\n'"$keys"$'\n' in *$'\nDEVIATES\n'*) ;; *) fail "the templates lack DEVIATES" ;; esac
 }
+
+# Prints the IDs of the rows of fixes.md, sorted, one per line.
+row_ids() {
+  statuses | awk '{ print $1 }' | sort
+}
+
+# Prints the line after the status.md heading whose first ID is $1.
+status_line() {
+  awk -v h="### [$1]" 'on { print; exit } index($0, h) == 1 { on = 1 }' "$D/status.md"
+}
+
+# T1
+test_floor_queues_only_the_issues_at_or_above_it() {
+  validated_floor_report
+  run triage fix "$D" --auto --min-sev Major
+  assert_status 0
+  assert_eq "$(printf '%s\n' 'ODD-1 queued' 'SEC-1 queued')" "$(statuses | sort)"
+  run triage summary "$D"
+  assert_status 0
+  assert_contains "$(status_line DES-1)" '**validated**'
+  assert_contains "$(printf '%s\n' "$stdout" | grep '^Statuses:')" '1 validated'
+}
+
+# T2
+test_later_fix_without_the_floor_adds_the_held_back_row() {
+  validated_floor_report
+  run triage fix "$D" --auto --min-sev Major
+  assert_status 0
+  run triage fix "$D" --auto
+  assert_status 0
+  assert_eq "$(printf '%s\n' DES-1 ODD-1 SEC-1)" "$(row_ids)"
+  assert_eq queued "$(status_of DES-1)"
+}
+
+# T3
+test_floor_holds_without_auto_and_in_either_order() {
+  validated_floor_report
+  local first=$D
+  validated_floor_report
+  run triage fix "$first" --min-sev Major
+  assert_status 0
+  run triage fix "$D" --min-sev Major --auto
+  assert_status 0
+  assert_eq "$(printf '%s\n' 'ODD-1 queued' 'SEC-1 queued')" "$(statuses | sort)"
+  D=$first
+  assert_eq "$(printf '%s\n' ODD-1 SEC-1)" "$(row_ids)"
+}
+
+# Runs fix with the arguments given, and checks that it fails as a usage error that names the four
+# severities and writes no fixes.md.
+assert_bad_floor() {
+  local severity
+  run triage fix "$D" "$@"
+  assert_status 2
+  for severity in Blocking Major Suggestion Style; do
+    assert_contains "$stderr" "$severity"
+  done
+  assert_missing "$D/fixes.md"
+}
+
+# T4
+test_bad_floor_is_a_usage_error() {
+  validated_floor_report
+  assert_bad_floor --min-sev major
+  assert_bad_floor --min-sev Critical
+  assert_bad_floor --auto --min-sev
+}
+
+# T5
+test_skill_states_the_floor() {
+  local skill=$REPO/skills/fix-review/SKILL.md
+  assert_contains "$(grep '^argument-hint:' "$skill")" '--min-sev <severity>'
+  assert_contains "$(sentences "$skill")" '--min-sev'
+  sentences "$skill" | grep -i -E 'both (of its )?modes' | grep -q -E -e '--min-sev|floor' ||
+    fail "no sentence of fix-review's SKILL.md states the floor for both modes"
+  sentences "$skill" | grep -F 'below the floor' | grep -q -F validated ||
+    fail "no sentence of fix-review's SKILL.md says an issue below the floor stays validated"
+}
