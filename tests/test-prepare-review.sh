@@ -24,6 +24,37 @@ setup_repo() {
   W="$SANDBOX/repo/work"
 }
 
+# setup_repo, plus the branch feature, which leaves main with one commit that changes a.txt, and the
+# branch next, which leaves feature with one commit that adds b.txt. A last commit on
+# change/spec-flow adds feature/notes.txt, so the tree holds a folder named like the branch feature.
+# change/spec-flow stays checked out.
+setup_folder_branches() {
+  setup_repo
+  git checkout -q -b feature main
+  echo three >> a.txt
+  git commit -q -am three
+  git checkout -q -b next
+  echo b > b.txt
+  git add b.txt
+  git commit -q -m four
+  git checkout -q change/spec-flow
+  mkdir feature
+  echo notes > feature/notes.txt
+  git add feature/notes.txt
+  git commit -q -m notes
+}
+
+# setup_repo, plus the review directories 01-a and 02-b, each with report.md, and the run folder
+# run-07-b, which holds run.md and an empty logs folder. Sets REVIEWS to W/reviews, which holds them.
+setup_run_folder() {
+  setup_repo
+  REVIEWS=$W/reviews
+  mkdir -p "$REVIEWS/01-a" "$REVIEWS/02-b" "$REVIEWS/run-07-b/logs"
+  echo a > "$REVIEWS/01-a/report.md"
+  echo b > "$REVIEWS/02-b/report.md"
+  echo '# Run: b' > "$REVIEWS/run-07-b/run.md"
+}
+
 # Prints the value of a KEY= line from the last run.
 value() {
   printf '%s\n' "$stdout" | sed -n "s/^$1=//p"
