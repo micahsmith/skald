@@ -211,8 +211,8 @@ assert_relative_link() {
   [ -L "$1" ] || fail "$1 is not a symlink"
   target=$(readlink "$1")
   case $target in /*) fail "$1 links to the absolute path $target" ;; esac
-  [ -f "$2" ] || fail "$2 is not a file"
-  assert_eq "$2" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")"
+  [ -f "$2" ] && [ ! -L "$2" ] || fail "$2 is not a regular file"
+  [ "$1" -ef "$2" ] || fail "$1 does not resolve to $2"
 }
 
 # T12
@@ -228,16 +228,14 @@ test_implement_flow_links_the_shared_files() {
 
 # Prints each line of tests/*.sh that matches the extended pattern $1, outside comment lines.
 code_lines() {
-  grep -n -E -e "$1" "$REPO"/tests/*.sh | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true
+  (cd "$REPO" && grep -n -E -e "$1" tests/*.sh) | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true
 }
 
 # T15: the pattern and the sample statements are built from pieces, so that this test does not match
 # itself.
 test_no_test_imports_a_run_script_or_the_shared_module() {
-  local statement='(^|[^[:alnum:]_])(import|from)[[:space:]]+' module='(run|flow)([^[:alnum:]_]|$)'
+  local statement='(^|[^[:alnum:]_])(import|from)[[:space:]]+([[:alnum:]_.]+[[:space:]]*,[[:space:]]*)*' module='(run|flow)([^[:alnum:]_]|$)'
   local pattern=$statement$module
-  printf '%s\n' "imp""ort run" "x; fr""om flow import Run" | grep -c -E -e "$pattern" |
-    grep -q -x 2 ||
-    fail "the pattern misses an import statement"
+  assert_eq 3 "$(printf '%s\n' "imp""ort run" "x; fr""om flow import Run" "imp""ort sys, run" | grep -c -E -e "$pattern")"
   assert_eq '' "$(code_lines "$pattern")"
 }

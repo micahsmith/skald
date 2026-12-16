@@ -526,19 +526,21 @@ def needs_you(row, shown):
         shown == "validated" and needs_decision(row))
 
 
+def rank(severity):
+    return SEVERITIES.index(severity if severity in SEVERITIES else "Major")
+
+
 def below_floor(severity, floor):
     """Returns whether `severity` ranks below `floor`. A severity outside SEVERITIES ranks as
     Major. A floor of None holds nothing back."""
     if floor is None:
         return False
-    rank = SEVERITIES.index(severity if severity in SEVERITIES else "Major")
-    return rank > SEVERITIES.index(floor)
+    return rank(severity) > SEVERITIES.index(floor)
 
 
 def sort_key(severity, id_):
-    rank = SEVERITIES.index(severity) if severity in SEVERITIES else len(SEVERITIES)
     prefix, number = id_.split("-")
-    return rank, prefix, int(number)
+    return rank(severity), prefix, int(number)
 
 
 class Table:

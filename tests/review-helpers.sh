@@ -133,3 +133,8 @@ fix_default() {
   run triage fix "$D" "$@"
   assert_status 0
 }
+
+# Prints the line after the status.md heading whose first ID is $1.
+line_of() {
+  awk -v h="### [$1]" 'on { print; exit } index($0, h) == 1 { on = 1 }' "$D/status.md"
+}

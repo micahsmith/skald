@@ -2,9 +2,11 @@
 
 . "$REPO/tests/plan-helpers.sh"
 
-# The only place that names the script, so that a port of the script changes only this helper.
+# The only place that names the script, so that a port of the script changes only this variable.
+RUN_PY=$REPO/skills/implement-flow/scripts/run.py
+
 run_py() {
-  run python3 "$REPO/skills/implement-flow/scripts/run.py" "$@"
+  run python3 "$RUN_PY" "$@"
 }
 
 # Builds $SANDBOX/proj, a repository on main with one commit, and changes into it. Its .gitignore
@@ -1954,13 +1956,53 @@ test_probe_runs_through_the_links_and_leaves_no_bytecode() {
   assert_missing "$SANDBOX/copy/__pycache__"
 }
 
+# ast.parse cannot enforce Python 3.11 f-string rules on a newer host Python. Python 3.12 allows a
+# replacement field of a single-quoted f-string to reuse the quote, hold a comment, or hold a
+# backslash. Python 3.11 rejects all three. Python before 3.12 has no f-string tokens and passes.
+FSTRING_SCAN='
+import sys, tokenize
+if not hasattr(tokenize, "FSTRING_START"):
+    sys.exit(0)
+bad = []
+stack = []
+with open(sys.argv[1], "rb") as f:
+    for tok in tokenize.tokenize(f.readline):
+        inside = bool(stack) and stack[-1][1] > 0
+        if tok.type == tokenize.FSTRING_START:
+            quote = tok.string.lstrip("fFrRbBuU")
+            if inside and stack[-1][0] == quote:
+                bad.append((tok.start[0], "reused quote"))
+            stack.append([quote if len(quote) == 1 else None, 0])
+        elif tok.type == tokenize.FSTRING_END:
+            stack.pop()
+        elif tok.type == tokenize.OP and stack and tok.string == "{":
+            stack[-1][1] += 1
+        elif tok.type == tokenize.OP and stack and tok.string == "}" and stack[-1][1] > 0:
+            stack[-1][1] -= 1
+        elif inside and tok.type == tokenize.COMMENT:
+            bad.append((tok.start[0], "comment"))
+        elif inside and tok.type == tokenize.STRING:
+            if "\\" in tok.string:
+                bad.append((tok.start[0], "backslash"))
+            if tok.string.lstrip("rRbBuU")[0] == stack[-1][0]:
+                bad.append((tok.start[0], "reused quote"))
+for line, why in bad:
+    print("%s:%d: f-string field with %s" % (sys.argv[1], line, why))
+sys.exit(1 if bad else 0)
+'
+
 # T16
 test_run_script_and_shared_module_parse_as_python_3_8_and_refuse_3_10() {
   new_run
   local file
-  for file in skills/implement-flow/scripts/run.py shared-scripts/flow.py; do
-    run python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 8))' \
-      "$REPO/$file"
+  run python3 -c '
+import ast, sys
+for name in sys.argv[1:]:
+    ast.parse(open(name).read(), feature_version=(3, 8))
+' "$RUN_PY" "$REPO/shared-scripts/flow.py"
+  assert_status 0
+  for file in "$RUN_PY" "$REPO/shared-scripts/flow.py"; do
+    run python3 -c "$FSTRING_SCAN" "$file"
     assert_status 0
   done
   old_python

@@ -60,9 +60,15 @@ value() {
   printf '%s\n' "$stdout" | sed -n "s/^$1=//p"
 }
 
-# Prints the lines between "=== report header ===" and "=== end prep ===" from the last run.
+# Prints the lines after the line "=== $1 ===" of the last run, up to the next line that starts with
+# "===".
+section() {
+  printf '%s\n' "$stdout" | awk -v h="=== $1 ===" '$0 == h { on = 1; next } on && /^===/ { exit } on'
+}
+
+# Prints the report header section of the last run.
 header() {
-  printf '%s\n' "$stdout" | sed -n '/^=== report header ===$/,/^=== end prep ===$/p' | sed '1d;$d'
+  section 'report header'
 }
 
 short() {
@@ -329,12 +335,6 @@ test_skill_names_the_keys_prep_prints() {
   assert_contains "$skill" '=== report header ==='
 }
 
-# Prints the lines after the line "=== $1 ===" of the last run, up to the next line that starts with
-# "===".
-section() {
-  printf '%s\n' "$stdout" | awk -v h="=== $1 ===" '$0 == h { on = 1; next } on && /^===/ { exit } on'
-}
-
 # Fails unless the text $1 has a line equal to $2.
 assert_line() {
   grep -q -x -F -e "$2" <<< "$1" || fail "$(printf 'expected the line %s in:\n%s' "$2" "$1")"
@@ -366,20 +366,48 @@ test_bad_floor_creates_no_review_dir() {
   assert_missing "$W/reviews"
 }
 
+# Reads the severity tuples without importing flow, which AC-41 bars.
+test_severity_copies_agree() {
+  local names below
+  names=$(python3 -I - "$REPO/skills/validate-review/scripts/triage.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id == "SEVERITIES":
+        print(*ast.literal_eval(node.value))
+PY
+  )
+  below=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id == "BELOW_MAJOR":
+        print(*ast.literal_eval(node.value))
+PY
+  )
+  assert_eq "${names#* Major }" "$below"
+  setup_repo
+  local severity
+  for severity in $names; do
+    run prep --work-dir "$W" --min-sev "$severity"
+    assert_status 0
+  done
+}
+
 # T9
 test_skill_states_the_floor_and_the_base() {
-  local skill=$REPO/skills/deep-review/SKILL.md hint
-  hint=$(grep '^argument-hint:' "$skill")
+  local skill_md=$REPO/skills/deep-review/SKILL.md hint text
+  hint=$(grep '^argument-hint:' "$skill_md") || fail "deep-review's SKILL.md has no argument-hint line"
   assert_contains "$hint" --min-sev
   assert_contains "$hint" --base
-  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--base <dir>' "$skill" ||
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--base <dir>' "$skill_md" ||
     fail "deep-review's SKILL.md has no caller option item for --base <dir>"
-  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--min-sev <severity>' "$skill" ||
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--min-sev <severity>' "$skill_md" ||
     fail "deep-review's SKILL.md has no caller option item for --min-sev <severity>"
-  assert_contains "$(cat "$skill")" 'Below floor'
-  sentences "$skill" | grep -F 'below the floor' | grep -F 'Below floor' | grep -q -i doubt ||
+  text=$(sentences "$skill_md") || fail "cannot read $skill_md"
+  printf '%s\n' "$text" | grep -E -e '`Reason` is ' | grep -q -F 'Below floor' ||
+    fail "the reason list of deep-review's SKILL.md does not name Below floor"
+  printf '%s\n' "$text" | grep -F 'below the floor' | grep -F 'Below floor' | grep -q -i doubt ||
     fail "no sentence of deep-review's SKILL.md drops a doubted candidate as Below floor"
-  sentences "$skill" | grep -i sort | grep -q 'False.*Below floor' ||
+  printf '%s\n' "$text" | grep -i sort | grep -q 'False.*Below floor' ||
     fail "no sort sentence of deep-review's SKILL.md names False before Below floor"
 }
 
@@ -389,21 +417,22 @@ test_branch_named_like_a_folder_works_as_target_and_base() {
   run prep --work-dir "$W" feature main
   assert_status 0
   assert_contains "$(section diffstat)" a.txt
-  assert_line "$(section 'changed files (name-status)')" "$(printf 'M\ta.txt')"
+  assert_line "$(section 'changed files (name-status)')" $'M\ta.txt'
   run prep --work-dir "$W" next feature
   assert_status 0
   assert_contains "$(section diffstat)" b.txt
-  assert_line "$(section 'changed files (name-status)')" "$(printf 'A\tb.txt')"
+  assert_line "$(section 'changed files (name-status)')" $'A\tb.txt'
 }
 
 # T11
 test_run_folder_changes_neither_numbering_nor_search() {
   setup_run_folder
-  local search folder="'$REVIEWS'"
+  local search folder
+  printf -v folder %q "$REVIEWS"
   search=$(awk '/^```/ { on = !on; next } on && index($0, "<folder>")' \
     "$REPO/shared-blocks/find-review-dir.md")
   [ -n "$search" ] || fail "shared-blocks/find-review-dir.md holds no search command"
-  search=${search//<folder>/$folder}
+  search=${search//<folder>/"$folder"}
   run bash -c "$search"
   assert_status 0
   assert_eq 02-b/report.md "$stdout"

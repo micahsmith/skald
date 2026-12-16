@@ -1228,11 +1228,6 @@ row_ids() {
   statuses | awk '{ print $1 }' | sort
 }
 
-# Prints the line after the status.md heading whose first ID is $1.
-status_line() {
-  awk -v h="### [$1]" 'on { print; exit } index($0, h) == 1 { on = 1 }' "$D/status.md"
-}
-
 # T1
 test_floor_queues_only_the_issues_at_or_above_it() {
   validated_floor_report
@@ -1241,7 +1236,7 @@ test_floor_queues_only_the_issues_at_or_above_it() {
   assert_eq "$(printf '%s\n' 'ODD-1 queued' 'SEC-1 queued')" "$(statuses | sort)"
   run triage summary "$D"
   assert_status 0
-  assert_contains "$(status_line DES-1)" '**validated**'
+  assert_contains "$(line_of DES-1)" '**validated**'
   assert_contains "$(printf '%s\n' "$stdout" | grep '^Statuses:')" '1 validated'
 }
 
@@ -1263,11 +1258,10 @@ test_floor_holds_without_auto_and_in_either_order() {
   validated_floor_report
   run triage fix "$first" --min-sev Major
   assert_status 0
+  assert_eq "$(printf '%s\n' ODD-1 SEC-1)" "$(D=$first row_ids)"
   run triage fix "$D" --min-sev Major --auto
   assert_status 0
   assert_eq "$(printf '%s\n' 'ODD-1 queued' 'SEC-1 queued')" "$(statuses | sort)"
-  D=$first
-  assert_eq "$(printf '%s\n' ODD-1 SEC-1)" "$(row_ids)"
 }
 
 # Runs fix with the arguments given, and checks that it fails as a usage error that names the four
@@ -1292,11 +1286,13 @@ test_bad_floor_is_a_usage_error() {
 
 # T5
 test_skill_states_the_floor() {
-  local skill=$REPO/skills/fix-review/SKILL.md
-  assert_contains "$(grep '^argument-hint:' "$skill")" '--min-sev <severity>'
-  assert_contains "$(sentences "$skill")" '--min-sev'
-  sentences "$skill" | grep -i -E 'both (of its )?modes' | grep -q -E -e '--min-sev|floor' ||
+  local skill_md=$REPO/skills/fix-review/SKILL.md
+  assert_contains "$(grep '^argument-hint:' "$skill_md")" '--min-sev <severity>'
+  local text
+  text=$(sentences "$skill_md") || fail "cannot read $skill_md"
+  assert_contains "$text" '--min-sev'
+  printf '%s\n' "$text" | grep -i -E 'both (of its )?modes' | grep -q -E -e '--min-sev|floor' ||
     fail "no sentence of fix-review's SKILL.md states the floor for both modes"
-  sentences "$skill" | grep -F 'below the floor' | grep -q -F validated ||
+  printf '%s\n' "$text" | grep -F 'below the floor' | grep -q -F validated ||
     fail "no sentence of fix-review's SKILL.md says an issue below the floor stays validated"
 }
