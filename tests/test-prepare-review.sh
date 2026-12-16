@@ -368,7 +368,7 @@ test_bad_floor_creates_no_review_dir() {
 
 # Reads the severity tuples without importing flow, which AC-41 bars.
 test_severity_copies_agree() {
-  local names below
+  local names below floor verdicts confirmed
   names=$(python3 -I - "$REPO/skills/validate-review/scripts/triage.py" <<'PY'
 import ast, sys
 for node in ast.parse(open(sys.argv[1]).read()).body:
@@ -383,7 +383,29 @@ for node in ast.parse(open(sys.argv[1]).read()).body:
         print(*ast.literal_eval(node.value))
 PY
   )
-  assert_eq "${names#* Major }" "$below"
+  floor=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id == "LOOP_FLOOR":
+        print(ast.literal_eval(node.value))
+PY
+  )
+  assert_eq "${names#* $floor }" "$below"
+  verdicts=$(python3 -I - "$REPO/skills/validate-review/scripts/triage.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id == "VERDICTS":
+        print(*[v for v in ast.literal_eval(node.value) if v not in ("open", "rejected", "unclear")])
+PY
+  )
+  confirmed=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and node.targets[0].id == "CONFIRMED":
+        print(*ast.literal_eval(node.value))
+PY
+  )
+  assert_eq "$confirmed" "$verdicts"
   setup_repo
   local severity
   for severity in $names; do

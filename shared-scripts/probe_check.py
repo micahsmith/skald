@@ -53,6 +53,27 @@ for skill in SKILLS if init is not None else ():
         reasons.append("the child lacks the %s skill. Install it where a session in the worktree "
                        "loads it." % skill)
 
+# implement-flow's prompts pass --min-sev, which older review skills reject. The init event lists
+# no argument hints, so the check reads each prefixed skill's SKILL.md under its plugin path.
+plugin_paths = {}
+for plugin in (init or {}).get("plugins") or []:
+    if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):
+        plugin_paths[plugin["name"]] = plugin["path"]
+for name in found:
+    prefix, _, skill = name.rpartition(":")
+    if skill not in ("deep-review", "fix-review") or prefix not in plugin_paths:
+        continue
+    try:
+        with open(os.path.join(plugin_paths[prefix], "skills", skill, "SKILL.md"),
+                  encoding="utf-8", errors="replace") as handle:
+            hints = [text for text in handle if text.startswith("argument-hint:")]
+    except OSError:
+        continue
+    if hints and "--min-sev" not in hints[0]:
+        reasons.append("the child's %s skill is outdated: its argument hint lacks --min-sev, which "
+                       "implement-flow passes. Install the same version of every review skill."
+                       % name)
+
 try:
     with open(os.path.join(logs, "probe-token.txt"), encoding="utf-8") as handle:
         token = handle.read().strip()

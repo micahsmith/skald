@@ -46,6 +46,36 @@ test_probe_leaves_no_bytecode_in_the_skill_folder() {
   [ ! -e "$SANDBOX/copy/__pycache__" ] || fail "probe.sh left a __pycache__ beside the scripts"
 }
 
+# Sets PLUGIN to a plugin root whose deep-review and fix-review hints hold $1 and $2.
+make_plugin() {
+  PLUGIN=$SANDBOX/plugin
+  local skill hint
+  for skill in deep-review fix-review; do
+    hint=$1
+    [ "$skill" = fix-review ] && hint=$2
+    mkdir -p "$PLUGIN/skills/$skill"
+    printf -- '---\nname: %s\nargument-hint: "%s"\n---\n' "$skill" "$hint" \
+      > "$PLUGIN/skills/$skill/SKILL.md"
+  done
+}
+
+test_probe_passes_when_the_review_skills_accept_min_sev() {
+  setup_scripts
+  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [--min-sev <severity>] [review-dir]"
+  FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 0
+}
+
+test_probe_fails_when_fix_review_lacks_min_sev() {
+  setup_scripts
+  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [review-dir]"
+  FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 1
+  assert_reason_lines
+  assert_contains "$stdout" fix-review
+  assert_contains "$stdout" --min-sev
+}
+
 test_probe_prefers_the_exact_name() {
   setup_scripts
   FAKE_SKILLS=code-skillset:deep-review,deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"

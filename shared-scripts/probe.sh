@@ -2,7 +2,8 @@
 # Usage: probe.sh <worktree> <work-dir> <log>
 # Starts one child session of claude in the worktree, on the smallest model, and checks that the
 # settings let it do what a run needs: it lists the three review skills, writes a file in the work
-# directory, runs shell commands, and meets no permission denial. On a pass, prints one
+# directory, runs shell commands, and meets no permission denial, and that its deep-review and
+# fix-review skills accept --min-sev. On a pass, prints one
 # SKILL: <name> line for deep-review, validate-review, and fix-review, and exits 0. On a failure,
 # prints one REASON: <text> line per cause, and exits 1. Exits 2 when it cannot run. The stream goes to
 # <log>, and the probe's other files go in the folder of <log>.

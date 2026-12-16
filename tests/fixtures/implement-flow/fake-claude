@@ -42,10 +42,13 @@ if [ "$format" = stream-json ]; then
     skills="$skills${skills:+,}\"$name\""
   done
   IFS=$old_ifs
+  plugins=
+  [ -z "${FAKE_PLUGIN_ROOT:-}" ] ||
+    plugins=",\"plugins\":[{\"name\":\"code-skillset\",\"path\":\"$FAKE_PLUGIN_ROOT\",\"source\":\"code-skillset@skald\"}]"
   printf '%s\n' \
     '{"type":"system","subtype":"hook_started","hook_name":"SessionStart:startup"}' \
     '{"type":"system","subtype":"hook_response","hook_name":"SessionStart:startup","exit_code":0}' \
-    "{\"type\":\"system\",\"subtype\":\"init\",\"permissionMode\":\"default\",\"skills\":[$skills]}"
+    "{\"type\":\"system\",\"subtype\":\"init\",\"permissionMode\":\"default\",\"skills\":[$skills]$plugins}"
   if [ -z "${FAKE_NO_SHELL:-}" ]; then
     for command in 'git status' 'python3 --version'; do
       printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"%s"}}]}}\n' "$command"

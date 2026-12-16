@@ -24,9 +24,13 @@ ATTEMPTS = 2
 # FR-30 ranks severities Blocking, Major, Suggestion, Style. SEVERITIES in
 # skills/validate-review/scripts/triage.py and the --min-sev case in
 # skills/deep-review/scripts/prepare-review.sh copy this ranking, so the three copies MUST change
-# together.
+# together. BELOW_MAJOR lists the severities ranked after LOOP_FLOOR, the severity just above it.
 BELOW_MAJOR = ("Suggestion", "Style")
 LOOP_FLOOR = "Major"
+# VERDICTS in skills/validate-review/scripts/triage.py lists every verdict, and its shown_status
+# counts all but open, rejected, and unclear as validated. CONFIRMED copies that set, so the copies
+# MUST change together.
+CONFIRMED = ("confirmed", "confirmed-alt")
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
 RERUN = ("red", "deviation")
@@ -41,6 +45,13 @@ RESULTS = {
     "child": {"done": ()},
 }
 ENCODING = {"encoding": "utf-8", "errors": "surrogateescape", "newline": ""}
+
+
+VALIDATED = "VALIDATED"
+
+
+def gate_ident(prefix):
+    return prefix + "-gate"
 
 
 def fail(message):
@@ -378,18 +389,19 @@ def skill_names(values):
             for skill in SKILLS]
 
 
-def loop(run, labels, check, base):
-    """Yields the shared review loop: a round for each label until the loop ends, whose first review
-    starts at base, then the polish pass, the final suite, and the final check of the label check.
-    The loop ends after the last label, after a round without a commit, or after a round without a
-    fixed Major row."""
+def loop(run, labels, check_label, base):
+    """Yields the shared review loop. It yields a round for each label. The review of the first
+    round starts at base. The loop ends after the last label, after a round without a commit, or
+    after a round without a fixed Major row. It then yields the polish pass of each round. It yields
+    the final suite when a round or a polish pass made a commit. It yields the final check, labeled
+    check_label, when a commit follows the head that the last round reviewed."""
     made_commit = False
     rounds = []
-    for number, label in enumerate(labels, 1):
+    for label in labels:
         rounds.append(label)
         commits = yield from checkpoint(run, label, base, LOOP_FLOOR)
         made_commit = made_commit or bool(commits)
-        if number == len(labels) or not commits or not fixed_major(run, label):
+        if not commits or run.newest_ok(gate_ident(label)).value("FIXED_MAJOR") != "yes":
             break
         base = reviewed_head(run, label)
     for label in rounds:
@@ -400,8 +412,8 @@ def loop(run, labels, check, base):
         yield commit_step("final-suite-commit", "final-suite: test fixes")
     head = reviewed_head(run, rounds[-1])
     if run.last_commit() != head:
-        yield review_step(run, check, head, LOOP_FLOOR)
-        yield validate_step(run, check)
+        yield review_step(run, check_label, head, LOOP_FLOOR)
+        yield validate_step(run, check_label, review_folder(run, check_label))
 
 
 def checkpoint(run, label, base, floor=None):
@@ -409,11 +421,11 @@ def checkpoint(run, label, base, floor=None):
     no fixes.md row for an issue below floor, a severity or None. Returns the rows of its fixes
     commit and user commit that made a commit, in order."""
     yield review_step(run, label, base, None)
-    yield validate_step(run, label)
-    option = f" --min-sev {floor}" if floor else ""
-    prompt = f"/{run.skill_names()[2]} --auto{option} {review_folder(run, label)}"
-    return (yield from fix_pass(run, label, label, label + "-fix", label + "-fixes-commit",
-                                label + ": review fixes", prompt, count_validated=bool(floor)))
+    folder = review_folder(run, label)
+    yield validate_step(run, label, folder)
+    return (yield from fix_pass(run, label, folder, prefix=label, child_ident=label + "-fix",
+                                commit_ident=label + "-fixes-commit",
+                                message=label + ": review fixes", floor=floor))
 
 
 def polish(run, label):
@@ -422,36 +434,38 @@ def polish(run, label):
     commit."""
     # The polish child adds the fixes.md rows that a new count would read, and record replays the
     # steps before it appends the child's row. So the pass follows the count in the gate's row.
-    if run.newest_ok(label + "-gate").value("VALIDATED") in ("", "0"):
+    if run.newest_ok(gate_ident(label)).value(VALIDATED) in ("", "0"):
         return []
     prefix = label + "-polish"
     folder = review_folder(run, label)
-    prompt = f"/{run.skill_names()[2]} --auto {folder}"
-    return (yield from fix_pass(run, label, prefix, prefix, prefix + "-commit",
-                                label + ": polish fixes", prompt))
+    return (yield from fix_pass(run, label, folder, prefix=prefix, child_ident=prefix,
+                                commit_ident=prefix + "-commit",
+                                message=label + ": polish fixes"))
 
 
-def fix_pass(run, label, prefix, child, commit, message, prompt, count_validated=False):
-    """Yields the fix child of the review directory of label, its review tests, its commit, and its
-    gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and user commit
-    steps start with prefix. With count_validated, a passing gate records the validated issues of
-    the directory in a VALIDATED line. Returns the rows of the commit and the user commit that made
-    a commit, in order."""
-    folder = review_folder(run, label)
-    yield child_step(run, child, prompt,
+def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None):
+    """Yields the fix child of the review directory folder of label, its review tests, its commit,
+    and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
+    user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
+    floor, a severity or None. With a floor, a passing gate records the validated issues of the
+    directory in a VALIDATED line. Returns the rows of the commit and the user commit that made a
+    commit, in order."""
+    option = f" --min-sev {floor}" if floor else ""
+    prompt = f"/{run.skill_names()[2]} --auto{option} {folder}"
+    yield child_step(run, child_ident, prompt,
                      lambda: [] if fixes_finished(summary_line(folder, "Statuses: ")) else None)
     commands = [] if run.passed(prefix + "-tests") else review_tests(folder)
     if commands:
         yield Step(prefix + "-tests", "run-tests", [("TESTS", command) for command in commands])
     else:
         yield Step(prefix + "-tests", "run-tests", perform=lambda step: None, detail="TESTS: none")
-    yield commit_step(commit, message)
-    yield Step(prefix + "-gate", "gate",
-               perform=lambda step: gate(run, step, prefix, folder, count_validated))
-    user = prefix + "-user-commit"
-    if any(row.step == prefix + "-gate" and row.result == "stop" for row in run.log.rows):
-        yield commit_step(user, label + ": fixes from the user")
-    rows = [run.latest(ident) for ident in (commit, user)]
+    yield commit_step(commit_ident, message)
+    yield Step(gate_ident(prefix), "gate",
+               perform=lambda step: gate(run, step, prefix, folder, bool(floor)))
+    user_ident = prefix + "-user-commit"
+    if any(row.step == gate_ident(prefix) and row.result == "stop" for row in run.log.rows):
+        yield commit_step(user_ident, label + ": fixes from the user")
+    rows = [run.latest(ident) for ident in (commit_ident, user_ident)]
     return [row for row in rows if row and row.result == "ok"]
 
 
@@ -460,8 +474,7 @@ def review_step(run, label, base, floor):
                       lambda: new_review(run, label))
 
 
-def validate_step(run, label):
-    folder = review_folder(run, label)
+def validate_step(run, label, folder):
     return child_step(run, label + "-validate", f"/{run.skill_names()[1]} {folder}",
                       lambda: [] if summary_line(folder, "Verdicts: 0 open,") else None)
 
@@ -485,11 +498,11 @@ def review_folder(run, label):
         os.path.join(run.log_dir, run.newest_ok(label + "-review").value("REVIEW")))
 
 
-def fixed_major(run, label):
-    """Tells whether the fixes.md of the label's review has a fixed row of Major or higher severity.
-    A severity outside BELOW_MAJOR counts as Major."""
+def fixed_major(folder):
+    """Tells whether the fixes.md of the review directory has a fixed row of Major or higher
+    severity. A severity outside BELOW_MAJOR counts as Major."""
     return any(row.get("Severity") not in BELOW_MAJOR and row.get("Status") == "fixed"
-               for row in review_table(review_folder(run, label), "fixes.md"))
+               for row in review_table(folder, "fixes.md"))
 
 
 def reviewed_head(run, label):
@@ -544,7 +557,7 @@ def needs_you(lines):
 
 
 def review_lines(folder, name):
-    """Returns the lines of the file name in the review directory, or no line when it is missing."""
+    """Returns the lines of the review directory's file called name, or no line if it is missing."""
     try:
         with open(os.path.join(folder, name), **ENCODING) as handle:
             return handle.read().split("\n")
@@ -552,14 +565,20 @@ def review_lines(folder, name):
         return []
 
 
+def review_cells(line):
+    """Returns the cells of a row in a file that triage.py writes. Like triage.py, it splits at each
+    pipe that has no backslash before it, because triage.py escapes pipes but not backslashes."""
+    return re.split(r"(?<!\\)\|", line.rstrip())[1:-1]
+
+
 def review_table(folder, name):
-    """Returns a dict of the cells by column name for each row of the table that starts the file
-    name in the review directory. A cell keeps its escaped pipes."""
+    """Returns a list with one dict per row of the table that starts the review directory's file
+    called name. Each dict maps a column name to the row's cell. A cell keeps its escaped pipes."""
     lines = review_lines(folder, name)
     if not lines or not lines[0].startswith("| ID |"):
         return []
-    columns = [cell.strip() for cell in split_row(lines[0].rstrip())]
-    return [dict(zip(columns, (cell.strip() for cell in split_row(line.rstrip()))))
+    columns = [cell.strip() for cell in review_cells(lines[0])]
+    return [dict(zip(columns, (cell.strip() for cell in review_cells(line))))
             for line in table_lines(lines, 0)]
 
 
@@ -577,13 +596,15 @@ def review_tests(folder):
     return commands
 
 
-def gate(run, step, label, folder, count_validated=False):
+def gate(run, step, label, folder, count_validated):
     """Returns the Stop of a gate that finds a Blocking or Major row under "Needs you", or a queued
     or in-progress row, or a failing summary. Returns None when the gate passes. With
     count_validated, a passing gate sets the step's detail to the number of validated issues that
-    triage.py summary counts."""
+    triage.py summary counts and to whether fixes.md has a fixed Major row. The loop reads the
+    second value from the row because the polish pass changes fixes.md later."""
     result = summary(folder)
     causes = []
+    statuses = ""
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines() or [f"exit {result.returncode}"]
         causes.append("triage.py summary failed: " + lines[-1])
@@ -602,10 +623,18 @@ def gate(run, step, label, folder, count_validated=False):
     if not causes:
         if count_validated:
             found = re.search(r"(\d+) validated\b", statuses)
-            step.detail = "VALIDATED: " + (found.group(1) if found else "0")
+            step.detail = (f"{VALIDATED}: {found.group(1) if found else '0'}\n"
+                           f"FIXED_MAJOR: {'yes' if fixed_major(folder) else 'no'}")
         return None
     return Stop(step.ident, f"{label} gate: {'; '.join(causes)}", folder,
                 f"In {run.tree}, run /{run.skill_names()[2]} {folder}", "gate")
+
+
+def status_link(review):
+    """Returns the lines that open a batch section: a link to the status.md of review, and a blank
+    line."""
+    status = review + "/status.md"
+    return [f"[{status}]({status})", ""]
 
 
 def rows_below_major(run):
@@ -618,8 +647,7 @@ def rows_below_major(run):
         rows = [" | ".join(cells) for cells in needs_you(result.stdout.split("\n"))
                 if cells[1] in BELOW_MAJOR] if result.returncode == 0 else []
         if rows:
-            status = review + "/status.md"
-            below += [f"[{status}]({status})", ""] + ["- " + row for row in rows] + [""]
+            below += status_link(review) + ["- " + row for row in rows] + [""]
     return below[:-1] or ["None."]
 
 
@@ -633,12 +661,11 @@ def final_check_issues(run, label, where):
     folder = review_folder(run, label)
     issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Title')}"
               for row in review_table(folder, "validation.md")
-              if row.get("Verdict") in ("confirmed", "confirmed-alt")
+              if row.get("Verdict") in CONFIRMED
               and row.get("Severity") not in BELOW_MAJOR]
     if not issues:
         return ["None."]
-    status = review + "/status.md"
-    return [f"[{status}]({status})", ""] + issues + [
+    return status_link(review) + issues + [
         "", f"Run /{run.skill_names()[2]} {folder} {where}."]
 
 

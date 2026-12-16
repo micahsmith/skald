@@ -1788,6 +1788,18 @@ test_loop_ends_without_a_fixed_major_row() {
   assert_no_step final-r2-review
   assert_eq 'final-r1-fixes-commit ok' "$(rows | grep '^final-r1-fixes-commit ')"
   assert_eq final-suite "$(step_after final-r1-fixes-commit)"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq '' "$(uncovered_lines)"
+}
+
+test_loop_end_ignores_later_fixes_md_changes() {
+  new_run
+  drive_to final-suite
+  cp "$REPO/tests/fixtures/implement-flow/reviews/major-fixed/fixes.md" \
+    "$WD"/reviews/*-final-r1/fixes.md
+  next_step
+  assert_eq final-suite "$STEP"
 }
 
 # Runs the whole plan with a fixed Major row in each final round, collecting each step and PROMPT.
@@ -1824,7 +1836,16 @@ test_round_3_commits_reach_the_final_check() {
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
-  assert_contains "$(final_check_issues)" None.
+  assert_eq None. "$(final_check_issues | grep -v '^$')"
+}
+
+test_final_check_issues_split_rows_at_unescaped_pipes() {
+  new_run
+  REVIEW_final_check=escaped-pipe
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$(final_check_issues)" 'SEC-1 | Blocking | grep pattern `a\\|b` is GNU-only'
 }
 
 test_final_suite_commit_reaches_the_final_check() {
@@ -1842,14 +1863,6 @@ test_final_suite_commit_reaches_the_final_check() {
   assert_eq 'final-suite-commit ok' "$(rows | grep '^final-suite-commit ')"
   assert_eq final-check-review "$(step_after final-suite-commit)"
   assert_same_commit "$(commit_of t2-tests-fixes-commit)" "$(base_of final-check-review)"
-  run_py batch "$LOG"
-  assert_status 0
-  assert_eq '' "$(uncovered_lines)"
-}
-
-test_batch_has_no_uncovered_note_otherwise() {
-  new_run
-  drive_to done
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
