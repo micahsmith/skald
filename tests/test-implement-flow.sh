@@ -128,16 +128,20 @@ write_output() {
 
 # Does what the child of the current step does, with the files of the review variant that
 # REVIEW_<label> names, else $REVIEW, else clean. A -review child makes the next numbered review
-# directory. A -validate or -fix child writes into the directory at the end of its PROMPT. A -fix
-# child also changes the worktree, unless FIX_CHANGE_<label> or FIX_CHANGE is 0.
+# directory. A -validate, -fix, or -polish child writes into the directory at the end of its PROMPT.
+# A -fix child also changes the worktree, unless FIX_CHANGE_<label> or FIX_CHANGE is 0. A -polish
+# child copies the variant's polish-fixes.md, else its fixes.md, and changes the worktree unless
+# POLISH_CHANGE_<label> is 0.
 fake_review() {
-  local label name variant change dir last base
+  local label name variant change polish dir last base
   label=${STEP%-*}
   name=$(printf '%s' "$label" | tr - _)
   variant=REVIEW_$name
   variant=$REPO/tests/fixtures/implement-flow/reviews/${!variant:-${REVIEW:-clean}}
   change=FIX_CHANGE_$name
   change=${!change:-${FIX_CHANGE:-1}}
+  polish=POLISH_CHANGE_$name
+  polish=${!polish:-1}
   dir=$(key PROMPT)
   dir=${dir##* }
   case $STEP in
@@ -156,6 +160,14 @@ fake_review() {
       [ ! -f "$variant/fixes.md" ] || cp "$variant/fixes.md" "$dir/"
       python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null
       [ "$change" = 0 ] || printf '%s\n' "$label" > "$WT/$label-fix.txt" ;;
+    *-polish)
+      if [ -f "$variant/polish-fixes.md" ]; then
+        cp "$variant/polish-fixes.md" "$dir/fixes.md"
+      else
+        cp "$variant/fixes.md" "$dir/fixes.md"
+      fi
+      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null
+      [ "$polish" = 0 ] || printf '%s\n' "$label" > "$WT/$label-polish.txt" ;;
   esac
 }
 
@@ -568,6 +580,17 @@ variant_summary() {
   assert_status 0
 }
 
+# Runs triage.py summary on a copy of the review variant $1 whose fixes.md is the variant's
+# polish-fixes.md.
+polish_summary() {
+  local variant=$REPO/tests/fixtures/implement-flow/reviews/$1 dir=$SANDBOX/polish-$1
+  mkdir "$dir"
+  cp "$variant/report.md" "$variant/validation.md" "$dir/"
+  cp "$variant/polish-fixes.md" "$dir/fixes.md"
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" summary "$dir"
+  assert_status 0
+}
+
 # Prints "<ID> | <Severity> | <status>" for each line under "Needs you:" in stdout.
 needs_you() {
   printf '%s\n' "$stdout" | awk -F ' [|] ' 'on { print $1 " | " $2 " | " $3 } $0 == "Needs you:" { on = 1 }'
@@ -845,6 +868,24 @@ test_review_variants_match_their_summaries() {
   assert_contains "$stdout" 'Needs you: none'
   variant_summary no-tests
   assert_contains "$stdout" 'Needs you: none'
+  variant_summary round-major
+  assert_eq 'Statuses: 1 validated, 1 fixed' "$(grep '^Statuses:' <<< "$stdout")"
+  assert_contains "$stdout" 'Needs you: none'
+  polish_summary round-major
+  assert_eq 'Statuses: 2 fixed' "$(grep '^Statuses:' <<< "$stdout")"
+  assert_contains "$stdout" 'Needs you: none'
+  variant_summary round-suggestion
+  assert_eq 'Statuses: 1 validated' "$(grep '^Statuses:' <<< "$stdout")"
+  assert_contains "$stdout" 'Needs you: none'
+  polish_summary round-suggestion
+  assert_eq 'Statuses: 1 fixed' "$(grep '^Statuses:' <<< "$stdout")"
+  assert_contains "$stdout" 'Needs you: none'
+  variant_summary check-major
+  assert_contains "$stdout" 'Verdicts: 0 open, 1 confirmed,'
+  assert_contains "$stdout" 'Needs you: none'
+  grep -q -x -F -e '- **Floor:** Major' \
+    "$REPO/tests/fixtures/implement-flow/reviews/check-major/report.md" ||
+    fail 'the check-major report has no Floor line'
 }
 
 # Fails unless OUT is the 4-line stop block.
