@@ -21,6 +21,10 @@ BATCH_HEADING = "## Final Batch"
 SKILLS = ("deep-review", "validate-review", "fix-review")
 FINAL_ROUNDS = 3
 ATTEMPTS = 2
+# FR-30 ranks severities Blocking, Major, Suggestion, Style. SEVERITIES in
+# skills/validate-review/scripts/triage.py and the --min-sev case in
+# skills/deep-review/scripts/prepare-review.sh copy this ranking, so the three copies MUST change
+# together.
 BELOW_MAJOR = ("Suggestion", "Style")
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
@@ -149,7 +153,6 @@ class Run:
 
     log_dir is the folder of the run log. A REVIEW detail line holds a path relative to it."""
 
-    TITLE = "Run"
     HEADER_ORDER = ()
     RESULTS = RESULTS
 
@@ -466,8 +469,10 @@ def new_review(run, label):
     found = []
     for name in os.listdir(run.reviews) if os.path.isdir(run.reviews) else []:
         match = pattern.match(name)
+        if not match:
+            continue
         relative = os.path.relpath(os.path.join(run.reviews, name), run.log_dir)
-        if match and relative not in recorded and os.path.isfile(
+        if relative not in recorded and os.path.isfile(
                 os.path.join(run.reviews, name, "report.md")):
             found.append((int(match.group(1)), relative))
     return ["REVIEW: " + max(found)[1]] if found else None
@@ -640,8 +645,11 @@ def after(run, step, tries):
     row = tries[-1]
     keys = dict(step.keys)
     if row.result == "blocked":
+        detail = keys["PLAN_FILE"]
+        if detail == "none":
+            detail = "; ".join(value for key, value in step.keys if key == "TESTS") or detail
         return Stop(step.ident, f"{step.ident}: {'; '.join(row.values('REASON'))}",
-                    keys["PLAN_FILE"], "Resolve the reason", "blocked")
+                    detail, "Resolve the reason", "blocked")
     if step.kind == "probe":
         return Stop(step.ident, "probe: " + "; ".join(row.values("REASON")),
                     keys["LOG"], "Fix the cause in the settings", "probe")
@@ -665,16 +673,20 @@ def after(run, step, tries):
     if row.result == "needs-fixture":
         if [found.result for found in tries].count("needs-fixture") < ATTEMPTS:
             return run.extend(step, row)
-        return Stop(step.ident, f"{step.ident}: the tests need a fixture again: "
-                                f"{'; '.join(row.values('REASON'))}",
-                    keys["PLAN_FILE"], "Resolve the reason", "needs-fixture")
+        return Stop(step.ident,
+                    f"{step.ident}: the tests need a fixture again: "
+                    f"{'; '.join(row.values('REASON'))}",
+                    keys["PLAN_FILE"],
+                    "Resolve the reason",
+                    "needs-fixture")
     if len(tries) < ATTEMPTS:
         step.keys += [("TESTS", command) for command in row.values("TESTS")]
         return step
     if step.kind == "interface":
-        return Stop(step.ident, f"{step.ident}: the interface agent wrote no snapshot in "
-                                f"{ATTEMPTS} attempts", keys["OUTPUT"], "Check the output of the "
-                                                                        "interface agent",
+        return Stop(step.ident,
+                    f"{step.ident}: the interface agent wrote no snapshot in {ATTEMPTS} attempts",
+                    keys["OUTPUT"],
+                    "Check the output of the interface agent",
                     "interface")
     if step.kind == "child":
         return Stop(step.ident, f"{step.ident}: the child failed its check in {ATTEMPTS} attempts",
@@ -687,8 +699,11 @@ def red(run, ident, row, cause, detail):
     """Returns the Stop of a step whose tests are red at the end of their row."""
     failed = row.values("FAILED")
     reasons = ": " + "; ".join(failed) if failed else ""
-    return Stop(ident, f"{ident}: {cause}{reasons}", detail, "Fix the code in "
-                                                             f"{run.tree}", "red")
+    return Stop(ident,
+                f"{ident}: {cause}{reasons}",
+                detail,
+                f"Fix the code in {run.tree}",
+                "red")
 
 
 def triage(run, step, row):
@@ -712,8 +727,11 @@ def triage(run, step, row):
         return after(run, found, tries)
     detail = "; ".join(commands) or dict(keys).get("RECORD")
     if newest.result == "deviation":
-        return Stop(step.ident, f"{step.ident}: deviation: {'; '.join(newest.values('DEVIATION'))}",
-            detail, f"Fix the code in {run.tree}, or remove the case", "deviation")
+        return Stop(step.ident,
+                    f"{step.ident}: deviation: {'; '.join(newest.values('DEVIATION'))}",
+                    detail,
+                    f"Fix the code in {run.tree}, or remove the case",
+                    "deviation")
     if len(tries) < ATTEMPTS:
         return found
     return red(run, step.ident, newest, f"the tests are red after {ATTEMPTS} triages",
@@ -875,9 +893,8 @@ def command_commit(run_class, log_path, step_id):
 def command_batch(run_class, log_path):
     log = read_log(log_path, run_class.TITLE, run_class.HEADER_ORDER)
     if log.header.get("Status") != "complete":
-        print(f"batch refuses {log_path}, because the run is not complete. Run next until it "
-              "prints "
-              f"STEP=done.")
+        print(f"batch refuses {log_path}, because the run is not complete. "
+              "Run next until it prints STEP=done.")
         return 1
     sys.stdout.write(BATCH_HEADING + "\n" + log.batch)
     return 0

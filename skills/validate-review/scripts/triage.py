@@ -78,6 +78,9 @@ STATUSES = (
     "open", "validated", "queued", "awaiting-decision", "in-progress", "fixed", "blocked",
     "skipped", "rejected", "unclear",
 )
+# FR-30 ranks severities Blocking, Major, Suggestion, Style. BELOW_MAJOR in shared-scripts/flow.py
+# and the --min-sev case in skills/deep-review/scripts/prepare-review.sh copy this ranking, so the
+# three copies MUST change together.
 SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 PARTS = ("Approvals:", "Choices:", "Not Fixed:", "Discuss:", "Queued:")
 RETRY = "Retry after a blocked return. The first fixer wrote:"
@@ -94,14 +97,9 @@ def usage():
     sys.exit(2)
 
 
-def usage_error(message):
+def die(message, code=1):
     print(f"ERROR: {message}", file=sys.stderr)
-    sys.exit(2)
-
-
-def die(message):
-    print(f"ERROR: {message}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(code)
 
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -1115,11 +1113,11 @@ def fix_options(args):
         elif arg == "--min-sev" and floor is None:
             names = ", ".join(SEVERITIES[:-1]) + f", or {SEVERITIES[-1]}"
             if not rest:
-                usage_error(f"--min-sev needs a severity: {names}.")
+                die(f"--min-sev needs a severity: {names}.", 2)
             floor = rest.pop(0)
             if floor not in SEVERITIES:
-                usage_error(f"'{floor}' is not a severity. Pass {names} to --min-sev, "
-                            "spelled exactly.")
+                die(f"'{floor}' is not a severity. Pass {names} to --min-sev, "
+                    "spelled exactly.", 2)
         else:
             usage()
     return auto, floor
@@ -1304,10 +1302,10 @@ def render_status(folder):
     others = [issue for issue in issues if not issue.needs_you]
     if any(issue.row is None or issue.row.cells["verdict"] == "open" for issue in issues):
         stage = "validating"
-    elif fixes.raw is None or any(issue.fixes_row is None for issue in issues):
-        stage = "validated"
     elif any(row.cells["status"] in ("queued", "in-progress") for row in fixes.rows):
         stage = "fixing"
+    elif fixes.raw is None or any(issue.fixes_row is None for issue in issues):
+        stage = "validated"
     elif needs:
         stage = "waiting"
     else:

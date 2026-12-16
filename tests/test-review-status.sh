@@ -177,6 +177,14 @@ test_stage_fixing() {
     "$(files_line)"
 }
 
+test_stage_fixing_under_a_floor() {
+  fix_default --auto --min-sev Major
+  run triage start "$D" 4
+  assert_status 0
+  render
+  assert_eq fixing "$(stage)"
+}
+
 test_stage_waiting() {
   fix_default
   run triage set "$D" LOG-1 status=skipped reason=x

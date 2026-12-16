@@ -39,8 +39,8 @@ Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is 
 
 ### 1. Prepare
 
-The prep script creates the review directory under the work directory, spec, plan, or base that
-the caller gave. If the caller gave none of them, pass `--base` with the first of these that exists:
+The prep script creates the review directory under the work directory, spec, plan, or `--base`
+folder that the caller gave. If the caller gave none of them, pass `--base` with the first of these that exists:
 
 1. **Reviews Directory.** A directory conventionally used for reviews (`reviews/` or similar).
 2. **Scratch Directory.** An existing scratch directory at the repository root (`tmp/`, `temp/`,
@@ -208,9 +208,9 @@ table row per dropped candidate:
 | `path/to/file.js:120` | One sentence that states the candidate | False | The evidence that the claim is false |
 ```
 
-`Reason` is `False`, `No scenario`, `Accepted by intent`, or `Below floor`. For `Accepted by
-intent`, `Detail` cites the document and the section. A reviewer that dropped no candidate writes
-"None." under the heading.
+`Reason` is `False`, `No scenario`, `Accepted by intent`, or `Below floor`.
+For `Accepted by intent`, `Detail` cites the document and the section. A reviewer that dropped no
+candidate writes "None." under the heading.
 
 ### 4. Consolidated Report
 
@@ -270,5 +270,5 @@ The final report MUST use this format:
    severity per focus followed by the list of blocking issues.
 4. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
    its ID and focus tag.
-5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason: `Accepted by
-   intent` first, then `No scenario`, then `False`, then `Below floor`.
+5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason:
+   `Accepted by intent` first, then `No scenario`, then `False`, then `Below floor`.

@@ -67,11 +67,12 @@ interactive mode, if the argument is missing, find the directory by search.
 <!-- shared: find-review-dir -->
 <!-- end shared -->
 
-Run the script first. Add `--auto` in automatic mode, and `--min-sev <severity>` when the arguments
-hold a floor:
+Run the script first. The options MUST follow the review directory, because the script reads its
+first argument as the directory. Add `--auto` in automatic mode, and `--min-sev <severity>` when the
+arguments hold a floor:
 
 ```sh
-python3 scripts/triage.py fix <review-dir>
+python3 scripts/triage.py fix <review-dir> [--auto] [--min-sev <severity>]
 ```
 
 `fix` checks that every issue has a verdict and that `HEAD` contains the commit under review. It

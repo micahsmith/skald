@@ -25,8 +25,8 @@ import re
 import subprocess
 
 import flow
-from flow import Log, Refused, Row, Step, Stop, git, git_or_fail
-from plan_file import LINK, fail, load
+from flow import Log, Refused, Row, Step, Stop, fail, git, git_or_fail
+from plan_file import LINK, load
 
 USAGE = """Usage:
   run.py init <plan> <branch>
@@ -53,14 +53,14 @@ class Run(flow.Run):
 
     TITLE = "Run"
     HEADER_ORDER = ("Plan", "Spec", "Branch", "Tests", "Skills", "Status")
-    RESULTS = dict(flow.RESULTS, **{
+    RESULTS = flow.RESULTS | {
         "unit": {"ok": ("TESTS",), "red": ("TESTS",), "blocked": ("REASON",)},
         "fixtures": {"ok": ("FILES", "TESTS"), "red": ("TESTS",), "blocked": ("REASON",)},
         "interface": {"done": ()},
         "tests": {"ok": ("TESTS",), "red": ("TESTS",), "needs-fixture": ("REASON",),
                   "blocked": ("REASON",)},
         "agent-test": {"ok": (), "mismatch": ()},
-    })
+    }
 
     def __init__(self, log_path):
         super().__init__(log_path)
@@ -293,20 +293,21 @@ def check_worktree(run):
     found = os.path.realpath(top.stdout.strip()) if top.returncode == 0 else None
     if found != os.path.realpath(run.tree):
         return resume_stop(f"the worktree {run.tree} is missing, or is not a git worktree",
-                           run.tree, f"Restore the git worktree of the branch {run.branch} at "
-                                     f"{run.tree}")
+                           run.tree,
+                           f"Restore the git worktree of the branch {run.branch} at {run.tree}")
     branch = git(run.tree, "symbolic-ref", "--quiet", "--short", "HEAD")
     if branch.returncode != 0 or branch.stdout.strip() != run.branch:
         on = "the branch " + branch.stdout.strip() if branch.returncode == 0 else "no branch"
-        return resume_stop(f"the worktree is on {on}, not on the run's branch "
-                           f"{run.branch}", run.tree,
+        return resume_stop(f"the worktree is on {on}, not on the run's branch {run.branch}",
+                           run.tree,
                            f"In {run.tree}, check out the branch {run.branch}")
     last = run.last_commit()
     if git(run.tree, "merge-base", "--is-ancestor", last, "HEAD").returncode != 0:
         return resume_stop(f"the worktree's HEAD does not descend from {last}, the last commit of "
-                           "the run", run.tree, f"In {run.tree}, reset the branch "
-                                                f"{run.branch} to {last} or to a "
-                           f"commit after it")
+                           "the run",
+                           run.tree,
+                           f"In {run.tree}, reset the branch {run.branch} to {last} or to a "
+                           "commit after it")
     return None
 
 
@@ -449,8 +450,8 @@ def command_init(plan_arg, branch):
         "Branch": f"`{branch}` in `worktree/`, from `{plan.start_branch}` at `{start_sha}`",
         "Status": "running",
     }
-    log = Log(run_log_path(plan_path), Run.TITLE, Run.HEADER_ORDER, plan.title, header, [],
-              plan_hashes(plan), "")
+    log = Log(run_log_path(plan_path), prefix=Run.TITLE, order=Run.HEADER_ORDER,
+              title=plan.title, header=header, rows=[], hashes=plan_hashes(plan), batch="")
     log.write()
     print("RUN_LOG=" + log.path)
     return 0

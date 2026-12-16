@@ -1465,6 +1465,7 @@ test_blocked_triage_resumes_at_the_triage() {
   assert_status 0
   next_step
   assert_stopped
+  assert_contains "$(key DETAIL)" 'plan-2026-12-09.md'
   resume_run
   next_step
   assert_eq t1-tests-triage "$STEP"

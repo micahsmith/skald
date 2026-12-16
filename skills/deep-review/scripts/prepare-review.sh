@@ -86,6 +86,9 @@ if [ "$LABEL_GIVEN" -eq 1 ]; then
 fi
 
 if [ "$FLOOR_GIVEN" -eq 1 ]; then
+  # FR-30 ranks severities Blocking, Major, Suggestion, Style. SEVERITIES in
+  # skills/validate-review/scripts/triage.py and BELOW_MAJOR in shared-scripts/flow.py copy this
+  # ranking, so the three copies MUST change together.
   case "$FLOOR" in
     Blocking|Major|Suggestion|Style) ;;
     *) die "floor '$FLOOR' is not a severity" \
@@ -250,9 +253,9 @@ header_path() {
 # stacked on another branch, that branch is listed first, and a review against BASE also
 # covers its changes.
 STACK_PARENTS="$(
-  git for-each-ref --format='%(refname:short)' --merged="$TARGET" --no-merged="$BASE" refs/heads |
-    while IFS= read -r b; do
-      [ "$(git rev-parse "$b")" = "$TARGET_SHA" ] && continue
+  git for-each-ref --format='%(objectname) %(refname:short)' --merged="$TARGET" --no-merged="$BASE" refs/heads |
+    while IFS=' ' read -r sha b; do
+      [ "$sha" = "$TARGET_SHA" ] && continue
       printf '%s %s\n' "$(git rev-list --count "$b..$TARGET" --)" "$b"
     done | sort -n | awk '{print $2}' | paste -s -d ' ' -
 )"
