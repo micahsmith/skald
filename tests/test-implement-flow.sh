@@ -2326,11 +2326,20 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_status 0
   issues=$(final_check_issues)
   assert_contains "$issues" reviews/04-final-check/status.md
-  awk 'index($0, "- SEC-1 | Major |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
-    fail "$(printf 'no line starts with - SEC-1 | Major |:\n%s' "$issues")"
-  assert_contains "$issues" '- SEC-1 | Major | grep pattern `a\\|b` is GNU-only'
+  awk 'index($0, "- SEC-1 | Major | confirmed |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
+    fail "$(printf 'no line starts with - SEC-1 | Major | confirmed |:\n%s' "$issues")"
+  assert_contains "$issues" '- SEC-1 | Major | confirmed | grep pattern `a\\|b` is GNU-only'
   assert_contains "$issues" "Run /code-skillset:fix-review $WD/reviews/04-final-check in $WT."
   assert_eq '' "$(uncovered_lines)"
+}
+
+test_final_check_unclear_major_issue_reaches_the_batch() {
+  new_run
+  REVIEW_final_check=check-unclear
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$(final_check_issues)" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
 }
 
 # T31

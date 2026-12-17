@@ -649,15 +649,16 @@ def rows_below_major(run):
 
 def final_check_issues(run, label, where):
     """Returns the lines of the batch section "Final Check Issues", after its heading: the confirmed
-    issues at Major or above of the review directory of label, and the command that fixes them,
-    which ends with where."""
+    and unclear issues at Major or above of the review directory of label, and the command that
+    fixes them, which ends with where."""
     review = run.newest_ok(label + "-review").value("REVIEW")
     if not review:
         return ["None."]
     folder = review_folder(run, label)
-    issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Title')}"
+    issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Verdict')} | "
+              f"{row.get('Title')}"
               for row in review_table(folder, "validation.md")
-              if row.get("Verdict") in CONFIRMED
+              if row.get("Verdict") in CONFIRMED + ("unclear",)
               and row.get("Severity") not in BELOW_MAJOR]
     if not issues:
         return ["None."]
