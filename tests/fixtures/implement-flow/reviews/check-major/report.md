@@ -13,7 +13,7 @@ The branch adds the wordstats package.
 
 ## Issues
 
-### [SEC-1] Report follows symlinks out of the folder
+### [SEC-1] grep pattern `a\\|b` is GNU-only
 - **Severity:** Major
 - **Confidence:** High
 - **Location:** `wordstats/__main__.py:6`

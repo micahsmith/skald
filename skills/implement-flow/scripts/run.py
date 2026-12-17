@@ -102,11 +102,16 @@ class Run(flow.Run):
                 if entry.kind == "U":
                     yield Step(prefix + entry.ident, "unit", [
                         ("TIER", number), ("UNIT", entry.ident), ("PLAN_FILE", plan_file)])
-            yield stream_commit(tier, "implementation")
+            commit_idents = []
+            commit = stream_commit(tier, "implementation")
+            commit_idents.append(commit.ident)
+            yield commit
             if not tier.fixtures_none:
                 yield Step(prefix + "fixtures", "fixtures", [
                     ("TIER", number), ("PLAN_FILE", plan_file)])
-                yield stream_commit(tier, "fixtures")
+                commit = stream_commit(tier, "fixtures")
+                commit_idents.append(commit.ident)
+                yield commit
             output = interface_file(self, tier)
             yield Step(prefix + "interface", "interface", [
                 ("TIER", number), ("RANGE", f"{self.start}..{self.last_commit()}"),
@@ -121,14 +126,16 @@ class Run(flow.Run):
                     yield Step(prefix + entry.ident, "agent-test", [
                         ("TEST", entry.ident), ("PLAN_FILE", plan_file),
                         ("INTERFACES", interfaces), ("OUTPUT", agent_record(self, entry.ident))])
-            yield stream_commit(tier, "tests")
-            end = yield from tier_checkpoint(self, tier, end)
+            commit = stream_commit(tier, "tests")
+            commit_idents.append(commit.ident)
+            yield commit
+            end = yield from tier_checkpoint(self, tier, commit_idents, end)
         yield Step("suite", "run-tests", [("TESTS", self.suite)])
         yield flow.commit_step("suite-commit", "suite: test fixes")
         yield from flow.loop(self, ROUNDS, CHECK, self.start)
 
     def review_prompt(self, label, base, floor):
-        prompt = f"/{self.skill_names()[0]} {self.branch} {base} --work-dir {self.work_dir}"
+        prompt = f"/{self.skill_names[0]} {self.branch} {base} --work-dir {self.work_dir}"
         prompt += " --spec " + (self.spec or "none")
         prompt += f" --plan {self.plan_path} --label {label}"
         if floor:
@@ -233,11 +240,10 @@ def stream_commit(tier, name):
     return flow.commit_step(label + "-commit", f"{label}: {tier.title}")
 
 
-def tier_checkpoint(run, tier, end):
+def tier_checkpoint(run, tier, commit_idents, end):
     """Yields the checkpoint of the tier, whose review starts at end. Returns the commit that ends
-    the checkpoint, or end when no stream commit of the tier made a commit."""
-    rows = [run.latest(f"t{tier.number}-{name}-commit")
-            for name in ("implementation", "fixtures", "tests")]
+    the checkpoint, or end when no stream commit step in commit_idents made a commit."""
+    rows = [run.latest(ident) for ident in commit_idents]
     commits = [row.commit for row in rows if row and row.result == "ok"]
     if not commits:
         return end

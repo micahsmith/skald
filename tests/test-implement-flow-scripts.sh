@@ -76,6 +76,38 @@ test_probe_fails_when_fix_review_lacks_min_sev() {
   assert_contains "$stdout" --min-sev
 }
 
+# Writes a bare skill $2 with the argument hint $3 under the skills folder of $1.
+make_bare_skill() {
+  mkdir -p "$1/skills/$2"
+  printf -- '---\nname: %s\nargument-hint: "%s"\n---\n' "$2" "$3" > "$1/skills/$2/SKILL.md"
+}
+
+test_probe_passes_when_a_bare_skill_accepts_min_sev() {
+  setup_scripts
+  make_bare_skill "$HOME/.claude" fix-review "[--auto] [--min-sev <severity>] [review-dir]"
+  FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 0
+}
+
+test_probe_fails_when_a_bare_skill_lacks_min_sev() {
+  setup_scripts
+  make_bare_skill "$HOME/.claude" fix-review "[--auto] [review-dir]"
+  FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 1
+  assert_reason_lines
+  assert_contains "$stdout" fix-review
+  assert_contains "$stdout" --min-sev
+}
+
+test_probe_fails_when_a_bare_worktree_skill_lacks_min_sev() {
+  setup_scripts
+  make_bare_skill "$WT/.claude" deep-review "[target]"
+  FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 1
+  assert_reason_lines
+  assert_contains "$stdout" deep-review
+}
+
 test_probe_prefers_the_exact_name() {
   setup_scripts
   FAKE_SKILLS=code-skillset:deep-review,deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"

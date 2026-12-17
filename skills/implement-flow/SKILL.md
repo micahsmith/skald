@@ -61,9 +61,9 @@ on the same review directory.
 Every new run starts with three steps:
 
 1. **The probe.** A child session in the worktree, on the smallest model, checks that the settings
-   let it use the review skills, write in the work directory, and run shell commands. The probe also
-   fails when an installed `deep-review` or `fix-review` skill lacks `--min-sev`, because the loop
-   passes that option.
+   let it use the review skills, write in the work directory, and run shell commands. It reads the
+   skill copies from a plugin and the bare copies in the worktree's `.claude/skills` or in
+   `${CLAUDE_CONFIG_DIR:-~/.claude}/skills`.
 2. **The test commands.** You find the command that runs the whole suite, and the form that runs a
    subset of the tests.
 3. **The baseline.** The whole suite runs in the worktree. Red tests stop the run. The baseline gets

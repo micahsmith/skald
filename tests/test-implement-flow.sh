@@ -1933,15 +1933,6 @@ test_round_3_commits_reach_the_final_check() {
   assert_eq None. "$(final_check_issues | grep -v '^$')"
 }
 
-test_final_check_issues_split_rows_at_unescaped_pipes() {
-  new_run
-  REVIEW_final_check=escaped-pipe
-  drive_to done
-  run_py batch "$LOG"
-  assert_status 0
-  assert_contains "$(final_check_issues)" 'SEC-1 | Blocking | grep pattern `a\\|b` is GNU-only'
-}
-
 test_final_suite_commit_reaches_the_final_check() {
   new_run
   ON_STEP=collect_steps_and_prompts
@@ -2337,6 +2328,7 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_contains "$issues" reviews/04-final-check/status.md
   awk 'index($0, "- SEC-1 | Major |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
     fail "$(printf 'no line starts with - SEC-1 | Major |:\n%s' "$issues")"
+  assert_contains "$issues" '- SEC-1 | Major | grep pattern `a\\|b` is GNU-only'
   assert_contains "$issues" "Run /code-skillset:fix-review $WD/reviews/04-final-check in $WT."
   assert_eq '' "$(uncovered_lines)"
 }

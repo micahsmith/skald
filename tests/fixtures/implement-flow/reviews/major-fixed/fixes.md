@@ -1,10 +1,10 @@
 | ID | Title | Severity | Decision | Status | Files Touched | Note |
 | --- | --- | --- | --- | --- | --- | --- |
-| SEC-1 | Report follows symlinks out of the folder | Major | — | fixed | `wordstats/__main__.py` | — |
+| SEC-1 | grep pattern `a\\|b` is GNU-only | Major | — | fixed | `wordstats/__main__.py` | — |
 | STY-1 | Long function | Style | — | fixed | `wordstats/words.py` | — |
 
 <a id="sec-1"></a>
-### [SEC-1] Report follows symlinks out of the folder
+### [SEC-1] grep pattern `a\\|b` is GNU-only
 - Changed: `wordstats/__main__.py`
 - Tests: `python3 -m unittest tests.test_sec` — passed
 - Note: Changed wordstats/__main__.py as the report proposes.

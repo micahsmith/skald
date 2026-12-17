@@ -366,45 +366,35 @@ test_bad_floor_creates_no_review_dir() {
   assert_missing "$W/reviews"
 }
 
-# Reads the severity tuples without importing flow, which AC-41 bars.
-test_severity_copies_agree() {
-  local names below floor verdicts confirmed
-  names=$(python3 -I - "$REPO/skills/validate-review/scripts/triage.py" <<'PY'
-import ast, sys
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and node.targets[0].id == "SEVERITIES":
-        print(*ast.literal_eval(node.value))
+# Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
+# which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
+# because AC-41 bars importing flow.
+test_rank_and_verdict_copies_agree() {
+  local values names below floor verdicts confirmed
+  values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys, types
+sys.path.insert(0, sys.argv[1])
+import triage
+consts = {}
+for node in ast.parse(open(sys.argv[2]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED"):
+        consts[node.targets[0].id] = ast.literal_eval(node.value)
+def row(verdict):
+    return types.SimpleNamespace(cells={"verdict": verdict})
+validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
+print("NAMES=" + " ".join(triage.SEVERITIES))
+print("BELOW=" + " ".join(consts["BELOW_MAJOR"]))
+print("FLOOR=" + consts["LOOP_FLOOR"])
+print("VERDICTS=" + " ".join(validated))
+print("CONFIRMED=" + " ".join(consts["CONFIRMED"]))
 PY
   )
-  below=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
-import ast, sys
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and node.targets[0].id == "BELOW_MAJOR":
-        print(*ast.literal_eval(node.value))
-PY
-  )
-  floor=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
-import ast, sys
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and node.targets[0].id == "LOOP_FLOOR":
-        print(ast.literal_eval(node.value))
-PY
-  )
+  names=$(sed -n 's/^NAMES=//p' <<< "$values")
+  below=$(sed -n 's/^BELOW=//p' <<< "$values")
+  floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
+  verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
+  confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
   assert_eq "${names#* $floor }" "$below"
-  verdicts=$(python3 -I - "$REPO/skills/validate-review/scripts/triage.py" <<'PY'
-import ast, sys
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and node.targets[0].id == "VERDICTS":
-        print(*[v for v in ast.literal_eval(node.value) if v not in ("open", "rejected", "unclear")])
-PY
-  )
-  confirmed=$(python3 -I - "$REPO/shared-scripts/flow.py" <<'PY'
-import ast, sys
-for node in ast.parse(open(sys.argv[1]).read()).body:
-    if isinstance(node, ast.Assign) and node.targets[0].id == "CONFIRMED":
-        print(*ast.literal_eval(node.value))
-PY
-  )
   assert_eq "$confirmed" "$verdicts"
   setup_repo
   local severity
