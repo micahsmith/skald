@@ -25,12 +25,19 @@ ATTEMPTS = 2
 # skills/validate-review/scripts/triage.py and the --min-sev case in
 # skills/deep-review/scripts/prepare-review.sh copy this ranking, so the three copies MUST change
 # together. BELOW_MAJOR MUST list every severity ranked after LOOP_FLOOR.
+SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 BELOW_MAJOR = ("Suggestion", "Style")
 LOOP_FLOOR = "Major"
-# VERDICTS in skills/validate-review/scripts/triage.py lists every verdict, and its shown_status
-# counts all but open, rejected, and unclear as validated. CONFIRMED copies that set, so the copies
-# MUST change together.
+# VERDICTS copies VERDICTS in skills/validate-review/scripts/triage.py. CONFIRMED copies the
+# verdicts that shown_status in triage.py counts as validated: all but open, rejected, and unclear.
+# The copies MUST change together.
+VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
 CONFIRMED = ("confirmed", "confirmed-alt")
+# The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
+# a fixed row.
+NEEDS_USER = ("unclear", "blocked", "awaiting-decision")
+# The characters that reach a child step's prompt without shell expansion or splitting.
+SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+$")
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
 RERUN = ("red", "deviation")
@@ -633,12 +640,16 @@ def status_link(review):
     return [f"[{status}]({status})", ""]
 
 
+def recorded_reviews(run):
+    """Returns the REVIEW values of the ok rows, each once, in order."""
+    return list(dict.fromkeys(value for row in run.log.rows if row.result == "ok"
+                              for value in row.values("REVIEW")))
+
+
 def rows_below_major(run):
     """Returns the lines of the batch section "Review Rows Below Major", after its heading."""
-    reviews = dict.fromkeys(value for row in run.log.rows if row.result == "ok"
-                            for value in row.values("REVIEW"))
     below = []
-    for review in reviews:
+    for review in recorded_reviews(run):
         result = summary(os.path.join(run.log_dir, review))
         rows = [" | ".join(cells) for cells in needs_you(result.stdout.split("\n"))
                 if cells[1] in BELOW_MAJOR] if result.returncode == 0 else []
@@ -664,6 +675,61 @@ def final_check_issues(run, label, where):
         return ["None."]
     return status_link(review) + issues + [
         "", f"Run /{run.skill_names[2]} {folder} {where}."]
+
+
+def reviews_section(run, reviews):
+    """Returns the lines of the batch section "Reviews", after its heading. reviews lists REVIEW
+    values. Each review gets a line with a link to its status.md and its review_counts."""
+    lines = [f"- [{os.path.basename(review)}]({review}/status.md): "
+             f"{review_counts(os.path.join(run.log_dir, review))}" for review in reviews]
+    return lines or ["None."]
+
+
+def review_counts(folder):
+    """Returns the nonzero counts of the rows of the review directory's validation.md, by severity
+    in the order of SEVERITIES, then by verdict in the order of VERDICTS, as "1 Major; 1
+    confirmed". A severity outside SEVERITIES counts as Major."""
+    rows = review_table(folder, "validation.md")
+    if not rows:
+        return "no issues"
+    severities = [row.get("Severity") if row.get("Severity") in SEVERITIES else LOOP_FLOOR
+                  for row in rows]
+    verdicts = [row.get("Verdict") for row in rows]
+    return "; ".join(", ".join(f"{found.count(name)} {name}" for name in names if name in found)
+                     for names, found in ((SEVERITIES, severities), (VERDICTS, verdicts)))
+
+
+def issues_section(run, reviews):
+    """Returns the lines of the batch section "Issues That Need You", after its heading. reviews
+    lists REVIEW values. Each review with open_issues gets a link to its status.md, then those
+    issues."""
+    lines = []
+    for review in reviews:
+        issues = open_issues(os.path.join(run.log_dir, review))
+        if issues:
+            lines += status_link(review) + issues + [""]
+    return lines[:-1] or ["None."]
+
+
+def open_issues(folder):
+    """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of the review
+    directory that needs the user: a shown status in NEEDS_USER, or a confirmed verdict without a
+    fixed row. Issues come in the order of SEVERITIES, then of validation.md. The shown status
+    follows shown_status in skills/validate-review/scripts/triage.py."""
+    statuses = {}
+    for row in review_table(folder, "fixes.md"):
+        for ident in row.get("ID", "").split(","):
+            statuses.setdefault(ident.strip(), row.get("Status"))
+    found = []
+    for row in review_table(folder, "validation.md"):
+        verdict = row.get("Verdict")
+        status = statuses.get(row.get("ID", "").split(",")[0].strip())
+        shown = status or (verdict if verdict in ("open", "rejected", "unclear") else "validated")
+        if shown in NEEDS_USER or (verdict in CONFIRMED and status != "fixed"):
+            severity = row.get("Severity")
+            rank = SEVERITIES.index(severity if severity in SEVERITIES else LOOP_FLOOR)
+            found.append((rank, f"- {row.get('ID')} | {severity} | {shown} | {row.get('Title')}"))
+    return [line for _, line in sorted(found, key=lambda pair: pair[0])]
 
 
 def current(run, act=False):
@@ -996,8 +1062,9 @@ COMMANDS = {
 
 def main(run_class, commands, usage, argv):
     """Runs the command that argv names. commands maps each of the flow's own command names to its
-    function, its number of arguments, and the names of those arguments. A command of COMMANDS
-    gets run_class before its arguments."""
+    function, its number of arguments, and the names of those arguments. A number of None passes
+    every argument, for the command to check. A command of COMMANDS gets run_class before its
+    arguments."""
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
     table = {name: (functools.partial(function, run_class), wanted, names)
              for name, (function, wanted, names) in COMMANDS.items()}
@@ -1007,7 +1074,7 @@ def main(run_class, commands, usage, argv):
         sys.stderr.write(f"ERROR: {problem}.\n{usage}\n")
         return 2
     command, wanted, names = table[argv[0]]
-    if len(argv) - 1 != wanted:
+    if wanted is not None and len(argv) - 1 != wanted:
         plural = "" if wanted == 1 else "s"
         sys.stderr.write(f"ERROR: run.py {argv[0]} takes {wanted} argument{plural}, {names}, "
                          f"but got {len(argv) - 1}.\n{usage}\n")

@@ -360,10 +360,6 @@ def plan_problems(plan_path, name):
     return []
 
 
-# The characters that reach the child step's prompt without shell expansion or splitting.
-SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+$")
-
-
 def check_init(plan_arg, plan_path, branch):
     """Runs the checks of init that come before any change. Returns the plan, the repository root,
     and the start commit. Raises Refused when a check fails."""
@@ -392,7 +388,7 @@ def check_init(plan_arg, plan_path, branch):
     if plan.spec_value != "None":
         spec = os.path.join(work_dir, LINK.match(plan.spec_value).group(1))
     for label, value in (("branch name", branch), ("plan path", plan_path), ("spec path", spec)):
-        if value and not SAFE_PROMPT_TEXT.match(value):
+        if value and not flow.SAFE_PROMPT_TEXT.match(value):
             raise Refused(f"the {label} {value} holds a character outside letters, digits, and . / "
                           "_ @ + -. The shell would expand or split it in the child step's prompt. "
                           "Rename it")
