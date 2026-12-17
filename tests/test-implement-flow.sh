@@ -1424,11 +1424,16 @@ resume_and_collect() {
   collect_steps
 }
 
+# T30
 test_kill_between_any_two_commands() {
   new_run
   ON_STEP=resume_and_collect
   drive_to done
-  assert_eq "$(cat "$REPO/tests/fixtures/implement-flow/steps.txt")" "$(cat "$SANDBOX/steps")"
+  steps=$REPO/tests/fixtures/implement-flow/steps.txt
+  assert_eq "$(cat "$steps")" "$(cat "$SANDBOX/steps")"
+  assert_eq "$(printf '%s\n' final-r1-review final-r1-validate final-r1-fix final-r1-tests \
+    final-r1-fixes-commit final-suite final-suite-commit final-check-review final-check-validate \
+    done)" "$(steps_after suite-commit "$steps")"
 }
 
 test_resume_refuses_a_missing_worktree() {
@@ -1808,6 +1813,25 @@ step_after() {
   awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
 }
 
+# Prints every step after step $1, one per line, from the steps file $2, by default the steps that
+# collect_steps saved.
+steps_after() {
+  awk -v step="$1" 'on { print $1 } $1 == step { on = 1 }' "${2:-$SANDBOX/steps}"
+}
+
+# Fails when a step that collect_steps saved holds -polish.
+assert_no_polish() {
+  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -F -e -polish; then
+    fail "$(printf 'the run gave a polish step:\n%s' "$(cat "$SANDBOX/steps")")"
+  fi
+}
+
+# Prints the newest commit that a row before the first row of step $1 records.
+commit_before() {
+  awk -F ' *[|] *' -v step="$1" '/^## / || $2 == step { exit } $5 ~ /^[0-9a-f]+$/ { commit = $5 }
+    END { print commit }' "$LOG"
+}
+
 # Prints each line of stdout that says that no review covered a commit.
 uncovered_lines() {
   grep -i 'no review covered' <<< "$stdout" || true
@@ -1825,6 +1849,7 @@ test_round_2_base_is_round_1_head() {
   assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$base"
 }
 
+# T22
 test_loop_ends_without_a_commit() {
   new_run
   REVIEW_final_r1=major-fixed
@@ -1833,20 +1858,29 @@ test_loop_ends_without_a_commit() {
   drive_to done
   assert_no_step final-r2-review
   assert_no_step final-suite
+  assert_no_step final-check-review
+  assert_no_polish
   assert_eq done "$(step_after final-r1-fixes-commit)"
   assert_eq 'final-r1-fixes-commit empty' "$(rows | grep '^final-r1-fixes-commit ')"
 }
 
+# T23
 test_loop_ends_without_a_fixed_major_row() {
   new_run
-  ON_STEP=collect_steps
+  ON_STEP=collect_steps_and_prompts
   drive_to done
   assert_no_step final-r2-review
+  assert_no_polish
   assert_eq 'final-r1-fixes-commit ok' "$(rows | grep '^final-r1-fixes-commit ')"
-  assert_eq final-suite "$(step_after final-r1-fixes-commit)"
+  assert_eq "$(printf '%s\n' final-suite final-suite-commit final-check-review final-check-validate \
+    done)" "$(steps_after final-r1-fixes-commit)"
+  before=$(commit_before final-r1-review)
+  [ -n "$before" ] || fail "no row before final-r1-review records a commit: $(rows)"
+  assert_same_commit "$before" "$(base_of final-check-review)"
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
+  assert_eq None. "$(final_check_issues | grep -v '^$')"
 }
 
 test_loop_end_ignores_later_fixes_md_changes() {
@@ -1868,6 +1902,7 @@ three_rounds() {
   drive_to done
 }
 
+# T21
 test_loop_ends_after_round_3() {
   three_rounds
   assert_eq "$(printf 'final-%s-review\n' r1 r2 r3 check)" \
@@ -1876,8 +1911,11 @@ test_loop_ends_after_round_3() {
   assert_same_commit "$START" "$(base_of final-r1-review)"
   assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$(base_of final-r2-review)"
   assert_same_commit "$(commit_of final-r1-fixes-commit)" "$(base_of final-r3-review)"
+  assert_same_commit "$(commit_of final-r2-fixes-commit)" "$(base_of final-check-review)"
   assert_contains "$(prompt_of final-r3-review)" '--label final-r3 '
-  assert_eq final-suite "$(step_after final-r3-fixes-commit)"
+  assert_no_polish
+  assert_eq "$(printf '%s\n' final-suite final-suite-commit final-check-review final-check-validate \
+    done)" "$(steps_after final-r3-fixes-commit)"
 }
 
 # Prints the lines of the batch section "Final Check Issues" in stdout, after its heading.
@@ -2098,4 +2136,216 @@ test_stop_names_implement_flow() {
     *"Then run /implement-flow $WD/plan-2026-12-09.md.") ;;
     *) fail "NEXT does not end with the /implement-flow command: $(key NEXT)" ;;
   esac
+}
+
+# The run has two tier checkpoints, so the first final round's review directory is the third.
+R1_DIR=reviews/03-final-r1
+
+# Sets the variants of a run whose round 1 fixes a Major and leaves a confirmed Suggestion without a
+# row, and whose round 2 fixes nothing and leaves the same.
+polish_variants() {
+  REVIEW_final_r1=round-major
+  REVIEW_final_r2=round-suggestion
+}
+
+# Prints the steps after suite-commit of a run with the variants of polish_variants.
+polish_steps() {
+  printf '%s\n' final-r1-review final-r1-validate final-r1-fix final-r1-tests \
+    final-r1-fixes-commit final-r2-review final-r2-validate final-r2-fix final-r2-fixes-commit \
+    final-r1-polish final-r1-polish-tests final-r1-polish-commit final-r2-polish \
+    final-r2-polish-tests final-r2-polish-commit final-suite final-suite-commit final-check-review \
+    final-check-validate done
+}
+
+# Fails unless rows holds the line $1.
+assert_row() {
+  rows | grep -q -x -F -e "$1" || fail "$(printf 'the rows lack %s:\n%s' "$1" "$(rows)")"
+}
+
+# T18
+test_final_loop_follows_the_step_order() {
+  new_run
+  polish_variants
+  ON_STEP=collect_steps
+  drive_to done
+  assert_eq "$(polish_steps)" "$(steps_after suite-commit)"
+  for gate in final-r1-gate final-r2-gate final-r1-polish-gate final-r2-polish-gate; do
+    assert_row "$gate ok"
+  done
+  assert_eq "$(printf '%s\n' 'final-r1: review fixes' 'final-r2: review fixes' \
+    'final-r1: polish fixes' 'final-r2: polish fixes')" \
+    "$(git log -4 --reverse --format=%s feature/wordstats)"
+}
+
+# T19
+test_loop_prompts_carry_the_floors() {
+  new_run
+  polish_variants
+  ON_STEP=collect_prompts
+  drive_to done
+  r1=$WD/$R1_DIR
+  assert_eq "/code-skillset:fix-review --auto --min-sev Major $r1" "$(prompt_of final-r1-fix)"
+  assert_eq "/code-skillset:fix-review --auto $r1" "$(prompt_of final-r1-polish)"
+  for label in final-r1 final-r2; do
+    prompt=$(prompt_of "$label-review")
+    assert_contains "$prompt" "--label $label "
+    case $prompt in
+      *--min-sev*) fail "the $label-review prompt holds --min-sev: $prompt" ;;
+    esac
+  done
+  h=$(base_of final-check-review)
+  assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --no-fetch" \
+    "$(prompt_of final-check-review)"
+  assert_same_commit "$(commit_of final-r1-fixes-commit)" "$h"
+  # added: extends T19, with round 2's fix and polish prompts (AC-18).
+  r2=$WD/reviews/04-final-r2
+  assert_eq "/code-skillset:fix-review --auto --min-sev Major $r2" "$(prompt_of final-r2-fix)"
+  assert_eq "/code-skillset:fix-review --auto $r2" "$(prompt_of final-r2-polish)"
+}
+
+# T20
+test_each_tier_has_one_checkpoint_that_keeps_its_prompts() {
+  new_run
+  ON_STEP=collect_steps_and_prompts
+  drive_to done
+  assert_eq "$(printf '%s\n' t1-tier-review t2-tier-review)" \
+    "$(awk '$1 == "suite" { exit } $1 ~ /-review$/ { print $1 }' "$SANDBOX/steps")"
+  assert_same_commit "$START" "$(base_of t1-tier-review)"
+  assert_same_commit "$(commit_of t1-tier-fixes-commit)" "$(base_of t2-tier-review)"
+  assert_eq "/code-skillset:fix-review --auto $WD/reviews/01-t1-tier" "$(prompt_of t1-tier-fix)"
+  assert_eq "/code-skillset:fix-review --auto $WD/reviews/02-t2-tier" "$(prompt_of t2-tier-fix)"
+  assert_eq '' "$(awk '$1 ~ /^t/ && $1 ~ /-polish|-check/ { print $1 }' "$SANDBOX/steps")"
+}
+
+# T24
+test_polish_commit_alone_starts_the_final_suite_and_the_check() {
+  new_run
+  REVIEW_final_r1=round-suggestion
+  FIX_CHANGE_final_r1=0
+  ON_STEP=collect_steps_and_prompts
+  drive_to done
+  assert_row 'final-r1-fixes-commit empty'
+  assert_row 'final-r1-polish-commit ok'
+  assert_eq "$(printf '%s\n' final-r1-polish final-r1-polish-tests final-r1-polish-commit \
+    final-suite final-suite-commit final-check-review final-check-validate done)" \
+    "$(steps_after final-r1-fixes-commit)"
+  before=$(commit_before final-r1-review)
+  [ -n "$before" ] || fail "no row before final-r1-review records a commit: $(rows)"
+  assert_same_commit "$before" "$(base_of final-check-review)"
+}
+
+# Drives a run whose round 1 leaves a confirmed Suggestion without a row to final-r1-polish-commit.
+# Queues that row, commits the step, and runs next.
+queued_polish_gate() {
+  new_run
+  REVIEW_final_r1=round-suggestion
+  drive_to final-r1-polish-commit
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$WD/$R1_DIR" DES-1 \
+    status=queued
+  assert_status 0
+  advance
+  next_step
+}
+
+# T25
+test_polish_gate_stops_on_a_queued_row() {
+  queued_polish_gate
+  assert_stopped
+  case $(key REASON) in
+    'final-r1-polish gate:'*) ;;
+    *) fail "REASON does not start with 'final-r1-polish gate:': $(key REASON)" ;;
+  esac
+  assert_contains "$(key REASON)" queued
+  assert_row 'final-r1-polish-gate stop'
+}
+
+# T26
+test_polish_gate_stop_resumes_with_the_user_fixes() {
+  queued_polish_gate
+  assert_stopped
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$WD/$R1_DIR" DES-1 \
+    status=skipped 'reason=the user accepts the helpers'
+  assert_status 0
+  printf 'fix\n' > "$WT/user-fix.txt"
+  resume_run
+  next_step
+  assert_eq final-r1-polish-user-commit "$STEP"
+  assert_eq commit "$(key KIND)"
+  assert_eq 'final-r1: fixes from the user' "$(key MESSAGE)"
+  advance
+  assert_contains "$(commit_files "$(commit_of final-r1-polish-user-commit)")" user-fix.txt
+  next_step
+  assert_eq final-suite "$STEP"
+}
+
+# Fails unless OUT is the stop of the final-r1 gate on the Major row LOG-3.
+assert_final_r1_gate_stop() {
+  assert_stopped
+  assert_contains "$(key REASON)" 'final-r1 gate'
+  assert_word "$(key REASON)" LOG-3
+  assert_contains "$(key REASON)" Major
+  assert_eq "$WD/$R1_DIR" "$(key DETAIL)"
+  assert_contains "$(key NEXT)" "In $WT, run /code-skillset:fix-review $WD/$R1_DIR"
+}
+
+# T27
+test_final_round_gate_stops_on_a_major_row_and_again_on_a_resume() {
+  new_run
+  REVIEW_final_r1=major-blocked
+  drive_to final-r1-fixes-commit
+  advance
+  next_step
+  assert_final_r1_gate_stop
+  resume_run
+  next_step
+  assert_final_r1_gate_stop
+  assert_eq 2 "$(rows | grep -c -x 'final-r1-gate stop')"
+}
+
+# T28
+test_red_polish_tests_go_to_two_triages_then_stop() {
+  new_run
+  REVIEW_final_r1=round-suggestion
+  drive_to final-r1-polish-tests
+  rec red
+  assert_status 0
+  for attempt in 1 2; do
+    next_step
+    assert_eq final-r1-polish-tests-triage "$STEP"
+    assert_eq "$attempt" "$(key ATTEMPT)"
+    assert_eq final-r1-polish-tests "$(key FOR)"
+    assert_eq 'python3 -m unittest tests.test_des' "$(keys TESTS)"
+    rec red
+    assert_status 0
+  done
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" final-r1-polish-tests
+  assert_contains "$(key REASON)" 'red after 2 triages'
+  assert_eq 'python3 -m unittest tests.test_des' "$(key DETAIL)"
+}
+
+# T29
+test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
+  new_run
+  REVIEW_final_check=check-major
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  issues=$(final_check_issues)
+  assert_contains "$issues" reviews/04-final-check/status.md
+  awk 'index($0, "- SEC-1 | Major |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
+    fail "$(printf 'no line starts with - SEC-1 | Major |:\n%s' "$issues")"
+  assert_contains "$issues" "Run /code-skillset:fix-review $WD/reviews/04-final-check in $WT."
+  assert_eq '' "$(uncovered_lines)"
+}
+
+# T31
+test_rerun_inside_the_polish_pass_repeats_and_skips_no_step() {
+  new_run
+  polish_variants
+  ON_STEP=resume_and_collect
+  drive_to done
+  assert_eq "$(polish_steps)" "$(steps_after suite-commit)"
 }
