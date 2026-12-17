@@ -1,6 +1,7 @@
 # Tests for run.py of the implement-flow skill.
 
 . "$REPO/tests/plan-helpers.sh"
+. "$REPO/tests/flow-helpers.sh"
 
 # The only place that names the script, so that a port of the script changes only this variable.
 RUN_PY=$REPO/skills/implement-flow/scripts/run.py
@@ -26,6 +27,9 @@ new_repo() {
     "$REPO/tests/fixtures/check-plan/spec-2026-12-08.md" "$dir/"
   WD=$PROJ/$dir
   WT=$WD/worktree
+  TREE=$WT
+  REVIEWS=$WD/reviews
+  [ "${WD##*/}" != reviews ] || REVIEWS=$WD
   LOG=$WD/run-2026-12-09.md
   START=$(git rev-parse main)
 }
@@ -53,47 +57,9 @@ split_run() {
   assert_status 0
 }
 
-# Sets OUT to the output of next, and STEP to its step.
-next_step() {
-  run_py next "$LOG"
-  assert_status 0
-  OUT=$stdout
-  STEP=$(key STEP)
-}
-
-# Prints the value of the first $1= line of OUT.
-key() {
-  printf '%s\n' "$OUT" |
-    awk -v k="$1=" 'index($0, k) == 1 && !done { print substr($0, length(k) + 1); done = 1 }'
-}
-
-# Prints the value of every $1= line of OUT, one per line.
-keys() {
-  printf '%s\n' "$OUT" | awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1) }'
-}
-
-# Prints the names of the keys of OUT after the 7 that every step prints, on one line.
-kind_keys() {
-  printf '%s\n' "$OUT" |
-    awk 'NR > 7 { sub(/=.*/, ""); printf "%s%s", sep, $0; sep = " " } END { print "" }'
-}
-
-# Pipes each argument after the result, as one line, into record for the current step.
-rec() {
-  local result=$1
-  shift
-  printf '%s\n' "$@" > "$SANDBOX/.stdin"
-  run_py record "$LOG" "$STEP" "$result" < "$SANDBOX/.stdin"
-}
-
-# Does what a passing coordinator does for the current step.
-advance() {
+# Does what a passing coordinator does for a step of a kind that only implement-flow has.
+advance_other() {
   case $(key KIND) in
-    probe)
-      rec ok 'SKILL: code-skillset:deep-review' 'SKILL: code-skillset:validate-review' \
-        'SKILL: code-skillset:fix-review' ;;
-    find-tests) rec ok 'SUITE: python3 -m unittest' 'SUBSET: python3 -m unittest <module>' ;;
-    run-tests | triage) rec ok ;;
     unit)
       printf '%s\n' "$STEP" > "$WT/$STEP.txt"
       rec ok "TESTS: python3 -m unittest tests.$STEP" ;;
@@ -111,84 +77,14 @@ advance() {
     agent-test)
       write_output
       rec ok ;;
-    child)
-      fake_review
-      rec done ;;
-    commit) run_py commit "$LOG" "$STEP" ;;
     *) fail "advance has no action for KIND=$(key KIND)" ;;
   esac
-  assert_status 0
 }
 
 # Writes the file that OUTPUT names.
 write_output() {
   mkdir -p "$(dirname "$(key OUTPUT)")"
   printf '# %s\n' "$STEP" > "$(key OUTPUT)"
-}
-
-# Does what the child of the current step does, with the files of the review variant that
-# REVIEW_<label> names, else $REVIEW, else clean. A -review child makes the next numbered review
-# directory. A -validate, -fix, or -polish child writes into the directory at the end of its PROMPT.
-# A -fix child also changes the worktree, unless FIX_CHANGE_<label> or FIX_CHANGE is 0. A -polish
-# child copies the variant's polish-fixes.md, else its fixes.md, and changes the worktree unless
-# POLISH_CHANGE_<label> is 0.
-fake_review() {
-  local label name variant change polish dir last base
-  label=${STEP%-*}
-  name=$(printf '%s' "$label" | tr - _)
-  variant=REVIEW_$name
-  variant=$REPO/tests/fixtures/implement-flow/reviews/${!variant:-${REVIEW:-clean}}
-  change=FIX_CHANGE_$name
-  change=${!change:-${FIX_CHANGE:-1}}
-  polish=POLISH_CHANGE_$name
-  polish=${!polish:-1}
-  dir=$(key PROMPT)
-  dir=${dir##* }
-  case $STEP in
-    *-review)
-      base=$WD/reviews
-      [ "${WD##*/}" != reviews ] || base=$WD
-      mkdir -p "$base"
-      last=$(ls "$base" | sed -n 's/^\([0-9][0-9]*\)-.*/\1/p' | sort -n | tail -n 1)
-      dir=$base/$(printf '%02d' $((10#${last:-0} + 1)))-$label
-      mkdir "$dir"
-      cp "$variant/report.md" "$dir/" ;;
-    *-validate)
-      cp "$variant/validation.md" "$dir/"
-      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null ;;
-    *-fix)
-      [ ! -f "$variant/fixes.md" ] || cp "$variant/fixes.md" "$dir/"
-      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null
-      [ "$change" = 0 ] || printf '%s\n' "$label" > "$WT/$label-fix.txt" ;;
-    *-polish)
-      if [ -f "$variant/polish-fixes.md" ]; then
-        cp "$variant/polish-fixes.md" "$dir/fixes.md"
-      else
-        cp "$variant/fixes.md" "$dir/fixes.md"
-      fi
-      python3 "$REPO/skills/validate-review/scripts/triage.py" render "$dir" > /dev/null
-      [ "$polish" = 0 ] || printf '%s\n' "$label" > "$WT/$label-polish.txt" ;;
-  esac
-}
-
-# Calls next_step and advance until STEP is $1, and fails when it meets stopped or done first. When
-# ON_STEP names a function, calls it after each next_step.
-drive_to() {
-  while :; do
-    next_step
-    [ -z "${ON_STEP:-}" ] || "$ON_STEP"
-    [ "$STEP" != "$1" ] || return 0
-    case $STEP in
-      stopped | done) fail "$(printf 'drive_to %s met STEP=%s:\n%s' "$1" "$STEP" "$OUT")" ;;
-    esac
-    advance
-  done
-}
-
-# Prints the Commit cell of the newest row of step $1.
-commit_of() {
-  awk -F ' *[|] *' -v step="$1" '/^## / { exit } $2 == step { commit = $5 } END { print commit }' \
-    "$LOG"
 }
 
 assert_same_commit() {
@@ -214,19 +110,6 @@ exclude_file() {
     /*) printf '%s\n' "$path" ;;
     *) printf '%s\n' "$PROJ/$path" ;;
   esac
-}
-
-# Prints the step and the result of each row of the log's step table, one row per line.
-rows() {
-  awk -F ' [|] ' '/^## / { exit } /^[|] / && $1 != "| Step" && $1 != "| ---" { print substr($1, 3), $3 }' "$LOG"
-}
-
-save_log() {
-  cp "$LOG" "$SANDBOX/saved-log"
-}
-
-assert_log_unchanged() {
-  cmp -s "$SANDBOX/saved-log" "$LOG" || fail "$(diff "$SANDBOX/saved-log" "$LOG")"
 }
 
 # Fails when $1 exists in the repository as a branch.
@@ -540,29 +423,6 @@ test_old_python_exits_2() {
   assert_eq '' "$stdout"
 }
 
-# Appends "<STEP> <KIND>" to $SANDBOX/steps, or "done" for STEP=done. Checks that every other step
-# prints the 7 common keys first, at attempt 1.
-collect_steps() {
-  if [ "$STEP" = done ]; then
-    printf 'done\n' >> "$SANDBOX/steps"
-    return
-  fi
-  printf '%s %s\n' "$STEP" "$(key KIND)" >> "$SANDBOX/steps"
-  assert_eq "$(printf '%s\n' STEP KIND ATTEMPT WORK_DIR WORKTREE SPEC SUBSET)" \
-    "$(printf '%s\n' "$OUT" | sed -n '1,7s/=.*//p')"
-  assert_eq 1 "$(key ATTEMPT)"
-}
-
-# Appends "<STEP> <PROMPT>" to $SANDBOX/prompts for each child step.
-collect_prompts() {
-  [ "$(key KIND)" != child ] || printf '%s %s\n' "$STEP" "$(key PROMPT)" >> "$SANDBOX/prompts"
-}
-
-# Prints the PROMPT that collect_prompts saved for step $1.
-prompt_of() {
-  awk -v step="$1" '$1 == step { sub(/^[^ ]+ /, ""); print; exit }' "$SANDBOX/prompts"
-}
-
 # Prints a checksum of every file under $WD outside worktree/, the refs, and the worktree HEAD.
 snapshot() {
   (cd "$WD" && find . -path ./worktree -prune -o -type f -print) | LC_ALL=C sort |
@@ -576,14 +436,14 @@ snapshot() {
 # Runs triage.py summary on the review variant $1.
 variant_summary() {
   run python3 "$REPO/skills/validate-review/scripts/triage.py" summary \
-    "$REPO/tests/fixtures/implement-flow/reviews/$1"
+    "$REPO/tests/fixtures/flow/reviews/$1"
   assert_status 0
 }
 
 # Runs triage.py summary on a copy of the review variant $1 whose fixes.md is the variant's
 # polish-fixes.md.
 polish_summary() {
-  local variant=$REPO/tests/fixtures/implement-flow/reviews/$1 dir=$SANDBOX/polish-$1
+  local variant=$REPO/tests/fixtures/flow/reviews/$1 dir=$SANDBOX/polish-$1
   mkdir "$dir"
   cp "$variant/report.md" "$variant/validation.md" "$dir/"
   cp "$variant/polish-fixes.md" "$dir/fixes.md"
@@ -792,7 +652,7 @@ test_review_dir_is_the_highest_new_one() {
   new_run
   drive_to t1-tier-review
   mkdir -p "$WD/reviews/01-t1-tier" "$WD/reviews/02-t1-tier"
-  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/reviews/02-t1-tier/"
+  cp "$REPO/tests/fixtures/flow/reviews/clean/report.md" "$WD/reviews/02-t1-tier/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
@@ -806,7 +666,7 @@ test_review_dir_in_a_work_dir_named_reviews() {
   new_run scratch/reviews
   drive_to t1-tier-review
   mkdir "$WD/01-t1-tier"
-  cp "$REPO/tests/fixtures/implement-flow/reviews/clean/report.md" "$WD/01-t1-tier/"
+  cp "$REPO/tests/fixtures/flow/reviews/clean/report.md" "$WD/01-t1-tier/"
   rec done
   assert_status 0
   assert_eq RESULT=ok "$stdout"
@@ -899,7 +759,7 @@ test_review_variants_match_their_summaries() {
   assert_contains "$stdout" 'Verdicts: 0 open, 1 confirmed,'
   assert_contains "$stdout" 'Needs you: none'
   grep -q -x -F -e '- **Floor:** Major' \
-    "$REPO/tests/fixtures/implement-flow/reviews/check-major/report.md" ||
+    "$REPO/tests/fixtures/flow/reviews/check-major/report.md" ||
     fail 'the check-major report has no Floor line'
 }
 
@@ -1301,8 +1161,8 @@ test_gate_stops_on_an_unknown_severity() {
 test_gate_stops_on_a_queued_row() {
   new_run
   drive_to t1-tier-fixes-commit
-  cp "$REPO/tests/fixtures/implement-flow/reviews/queued/validation.md" \
-    "$REPO/tests/fixtures/implement-flow/reviews/queued/fixes.md" "$WD/reviews/01-t1-tier/"
+  cp "$REPO/tests/fixtures/flow/reviews/queued/validation.md" \
+    "$REPO/tests/fixtures/flow/reviews/queued/fixes.md" "$WD/reviews/01-t1-tier/"
   advance
   next_step
   assert_stopped
@@ -1886,7 +1746,7 @@ test_loop_ends_without_a_fixed_major_row() {
 test_loop_end_ignores_later_fixes_md_changes() {
   new_run
   drive_to final-suite
-  cp "$REPO/tests/fixtures/implement-flow/reviews/major-fixed/fixes.md" \
+  cp "$REPO/tests/fixtures/flow/reviews/major-fixed/fixes.md" \
     "$WD"/reviews/*-final-r1/fixes.md
   next_step
   assert_eq final-suite "$STEP"
@@ -2044,7 +1904,7 @@ test_brief_return_formats_hold_the_keys_of_results() {
 test_probe_runs_through_the_links_and_leaves_no_bytecode() {
   new_run
   mkdir -p "$SANDBOX/bin"
-  ln -s "$REPO/tests/fixtures/implement-flow/fake-claude" "$SANDBOX/bin/claude"
+  ln -s "$REPO/tests/fixtures/flow/fake-claude" "$SANDBOX/bin/claude"
   PATH=$SANDBOX/bin:$PATH
   local skills
   skills=$(printf 'SKILL: code-skillset:%s\n' deep-review validate-review fix-review)

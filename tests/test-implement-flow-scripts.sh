@@ -17,7 +17,7 @@ setup_scripts() {
   CHILD_LOG=$WD/logs/t1-tier-review.json
   git init -q "$WT"
   mkdir -p "$SANDBOX/bin"
-  ln -s "$REPO/tests/fixtures/implement-flow/fake-claude" "$SANDBOX/bin/claude"
+  ln -s "$REPO/tests/fixtures/flow/fake-claude" "$SANDBOX/bin/claude"
   PATH=$SANDBOX/bin:$PATH
 }
 
