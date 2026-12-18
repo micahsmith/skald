@@ -75,8 +75,8 @@ base that its run log records. Otherwise it creates a new run. It prints `RUN_LO
 and `RESUMED`. Below, `<RUN>` is the folder of `RUN_LOG`.
 
 When `TREE` is not `<RUN>/worktree`, the run works in place, in the user's tree, and commits on
-their branch. Tell the user that they MUST NOT change that tree until the run stops or ends,
-because `commit` stages every change that git does not ignore.
+their branch. Tell the user that they MUST NOT change the tree of an in-place run until the run
+stops or ends, because `commit` stages every change that git does not ignore.
 
 ## The Loop
 

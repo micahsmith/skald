@@ -696,3 +696,558 @@ test_config_files_on_the_target_warn() {
   assert_contains "$warning" 'sub/.mcp.json'
   assert_contains "$warning" 'trust check'
 }
+
+# Removes the repository of new_repo, its remote, and the worktree $SANDBOX/other, then calls
+# new_repo.
+fresh_repo() {
+  cd "$SANDBOX"
+  rm -rf "$SANDBOX/proj" "$SANDBOX/remote.git" "$SANDBOX/other"
+  new_repo
+}
+
+# Resumes the run of feature/x with start and the arguments, which MUST print RESUMED=yes, then
+# passes the probe that next gives at attempt 1.
+resume_run() {
+  start_run feature/x "$@"
+  assert_eq yes "$RESUMED"
+  next_step
+  assert_eq probe "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+  advance
+}
+
+# Runs start feature/x with the arguments, which MUST exit 1 with the 4 stop lines.
+resume_stops() {
+  try_start feature/x "$@"
+  assert_status 1
+  STEP=$(key STEP)
+  assert_stopped
+}
+
+collect_steps_and_prompts() {
+  collect_steps
+  collect_prompts
+}
+
+# Prints the base commit of the PROMPT that collect_prompts saved for step $1.
+base_of() {
+  prompt_of "$1" | awk '{ print $3 }'
+}
+
+assert_same_commit() {
+  assert_eq "$(git -C "$PROJ" rev-parse "$1^{commit}")" "$(git -C "$PROJ" rev-parse "$2^{commit}")"
+}
+
+# Prints the step that collect_steps saved after step $1.
+step_after() {
+  awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
+}
+
+# Prints every step after step $1 that collect_steps saved, one per line.
+steps_after() {
+  awk -v step="$1" 'on { print $1 } $1 == step { on = 1 }' "$SANDBOX/steps"
+}
+
+# Fails when the steps that collect_steps saved hold step $1.
+assert_no_step() {
+  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
+    fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
+  fi
+}
+
+# Prints the steps of a fix run of feature/x whose round 1 fixes a Major and leaves a confirmed
+# Suggestion without a row, and whose round 2 fixes nothing and leaves the same.
+fix_steps() {
+  printf '%s\n' probe test-commands baseline feature-x-r1-review feature-x-r1-validate \
+    feature-x-r1-fix feature-x-r1-tests feature-x-r1-fixes-commit feature-x-r2-review \
+    feature-x-r2-validate feature-x-r2-fix feature-x-r2-fixes-commit feature-x-r1-polish \
+    feature-x-r1-polish-tests feature-x-r1-polish-commit feature-x-r2-polish \
+    feature-x-r2-polish-tests feature-x-r2-polish-commit final-suite final-suite-commit \
+    feature-x-check-review feature-x-check-validate done
+}
+
+# T53
+test_fix_mode_without_a_tree_on_the_target_uses_a_worktree_on_the_branch() {
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq fix "$MODE"
+  assert_eq "$RUN/worktree" "$TREE"
+  assert_eq feature/x "$(git -C "$TREE" symbolic-ref --short HEAD)"
+  assert_contains "$(header Tree)" '`worktree/` on `feature/x`'
+}
+
+# T54
+test_fix_mode_on_the_current_clean_tree_runs_in_place() {
+  new_repo
+  git checkout -q feature/x
+  printf 'note\n' > "$PROJ/scratch/note.txt"
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq fix "$MODE"
+  assert_eq "$PROJ" "$TREE"
+  assert_missing "$RUN/worktree"
+  assert_eq 1 "$(worktree_count)"
+  assert_contains "$(header Tree)" "in place, at \`$PROJ\`"
+}
+
+# T55
+test_fix_mode_refuses_a_tree_it_cannot_use_and_a_target_that_is_not_a_local_branch() {
+  local n trees
+  for n in 1 2 3 4 5 6; do
+    printf 'case %s\n' "$n" >&2
+    fresh_repo
+    case $n in
+      1)
+        git checkout -q feature/x
+        printf 'changed\n' >> README.md ;;
+      2)
+        git checkout -q feature/x
+        printf 'stray\n' > stray.txt ;;
+      3) git worktree add -q "$SANDBOX/other" feature/x ;;
+      6) git checkout -q --detach "$TARGET" ;;
+    esac
+    trees=$(worktree_count)
+    case $n in
+      4) try_start "$TARGET" --fix --work-dir "$W" ;;
+      5) try_start origin/feature/x --fix --work-dir "$W" ;;
+      6) try_start --fix --work-dir "$W" ;;
+      *) try_start feature/x --fix --work-dir "$W" ;;
+    esac
+    assert_status 1
+    assert_eq '' "$(find "$SANDBOX" -type d -name 'run-*')"
+    assert_eq "$trees" "$(worktree_count)"
+    case $n in
+      3) assert_contains "$stdout" "$SANDBOX/other" ;;
+      4 | 5 | 6)
+        assert_contains "$stdout" fix
+        assert_contains "$stdout" 'local branch' ;;
+    esac
+  done
+}
+
+# T56
+test_fix_on_a_review_only_run_refuses_and_a_fix_run_keeps_its_mode() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  save_log
+  try_start feature/x --fix --work-dir "$W"
+  assert_status 1
+  assert_contains "$stdout" "$W/reviews/run-01-feature-x"
+  assert_word "$stdout" review
+  assert_word "$stdout" main
+  assert_log_unchanged
+  # added: extends T56, since a refused start creates no run (FR-10).
+  assert_missing "$W/reviews/run-02-feature-x"
+  start_run feature/x --fix --work-dir "$PROJ/scratch/f"
+  next_step
+  assert_eq probe "$STEP"
+  advance
+  start_run feature/x --work-dir "$PROJ/scratch/f"
+  assert_eq yes "$RESUMED"
+  assert_eq fix "$MODE"
+}
+
+# T57
+test_fix_resume_checks() {
+  local commit
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  next_step
+  advance
+  git -C "$TREE" checkout -q -b other
+  resume_stops --work-dir "$W"
+  assert_word "$(key REASON)" other
+  assert_contains "$(key REASON)" feature/x
+
+  fresh_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-fixes-commit
+  advance
+  commit=$(commit_of feature-x-r1-fixes-commit)
+  [ -n "$commit" ] || fail "feature-x-r1-fixes-commit records no commit: $(rows)"
+  git -C "$TREE" reset -q --hard "$MAIN"
+  resume_stops --work-dir "$W"
+  assert_contains "$(key REASON)" "${commit:0:7}"
+
+  fresh_repo
+  git checkout -q feature/x
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq "$PROJ" "$TREE"
+  next_step
+  advance
+  git checkout -q main
+  resume_stops --work-dir "$W"
+  assert_word "$(key REASON)" main
+  assert_contains "$(key REASON)" feature/x
+}
+
+# T58: the implement-flow half is in tests/test-implement-flow.sh.
+test_fix_run_prints_the_keys_of_each_shared_kind() {
+  new_repo
+  printf '# Spec\n' > "$W/spec-2026-12-15.md"
+  REVIEW_feature_x_r1=spec-named
+  start_run feature/x --fix --work-dir "$W"
+  next_step
+  assert_eq probe "$STEP"
+  assert_eq none "$(key SPEC)"
+  collect_kind_keys
+  advance
+  ON_STEP=collect_kind_keys
+  drive_to feature-x-r1-tests
+  rec red
+  assert_status 0
+  next_step
+  assert_eq feature-x-r1-tests-triage "$STEP"
+  collect_kind_keys
+  assert_eq none "$(key PLAN_FILE)"
+  assert_eq "$W/spec-2026-12-15.md" "$(key SPEC)"
+  # A fix run's first commit step follows the round's tests.
+  rec ok
+  assert_status 0
+  drive_to feature-x-r1-fixes-commit
+  assert_kind_keys
+}
+
+# T59
+test_start_steps_stop_and_a_resume_reruns_the_failed_step() {
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to test-commands
+  rec failed 'REASON: no test command found'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" test-commands
+  resume_run --work-dir "$W"
+  next_step
+  assert_eq test-commands "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+
+  fresh_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to baseline
+  rec red
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" baseline
+  case $(cat "$LOG") in *baseline-triage*) fail "the run log names baseline-triage: $(rows)" ;; esac
+  resume_run --work-dir "$W"
+  next_step
+  assert_eq baseline "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+
+  fresh_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-tests
+  rec red
+  assert_status 0
+  next_step
+  assert_eq feature-x-r1-tests-triage "$STEP"
+  rec blocked 'REASON: the tie order is open'
+  assert_status 0
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 'the tie order is open'
+  resume_run --work-dir "$W"
+  next_step
+  assert_eq feature-x-r1-tests-triage "$STEP"
+  assert_eq 1 "$(key ATTEMPT)"
+  case $(cat "$LOG") in *baseline-triage*) fail "the run log names baseline-triage: $(rows)" ;; esac
+}
+
+# Before each step but the first probe, resumes the run and passes the probe, then checks that next
+# prints the same lines. Collects each step.
+resume_and_collect() {
+  local before=$OUT
+  case $STEP in
+    probe | done) ;;
+    *)
+      resume_run --work-dir "$W"
+      next_step
+      assert_eq "$before" "$OUT" ;;
+  esac
+  collect_steps
+}
+
+# T60
+test_kill_between_any_two_commands_of_a_fix_run_loses_nothing() {
+  new_repo
+  REVIEW_feature_x_r1=round-major
+  REVIEW_feature_x_r2=round-suggestion
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=resume_and_collect
+  drive_to done
+  assert_eq "$(fix_steps)" "$(awk '{ print $1 }' "$SANDBOX/steps")"
+}
+
+# T61
+test_fix_sequence_prompts_and_commits() {
+  new_repo
+  REVIEW_feature_x_r1=round-major
+  REVIEW_feature_x_r2=round-suggestion
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_steps_and_prompts
+  drive_to done
+  assert_eq "$(fix_steps)" "$(awk '{ print $1 }' "$SANDBOX/steps")"
+  assert_eq "/code-skillset:deep-review feature/x $MAIN --work-dir $W --label feature-x-r1 --no-fetch" \
+    "$(prompt_of feature-x-r1-review)"
+  assert_same_commit "$TARGET" "$(base_of feature-x-r2-review)"
+  assert_contains "$(prompt_of feature-x-r1-fix)" '--auto --min-sev Major'
+  assert_eq "/code-skillset:fix-review --auto $W/reviews/01-feature-x-r1" \
+    "$(prompt_of feature-x-r1-polish)"
+  assert_ends_with "$(prompt_of feature-x-check-review)" \
+    '--label feature-x-check --min-sev Major --no-fetch'
+  assert_same_commit "$(commit_of feature-x-r1-fixes-commit)" "$(base_of feature-x-check-review)"
+  assert_eq "$(printf '%s\n' 'feature-x-r1: review fixes' 'feature-x-r2: review fixes' \
+    'feature-x-r1: polish fixes' 'feature-x-r2: polish fixes')" \
+    "$(git -C "$PROJ" log --reverse --format=%s "$TARGET..feature/x")"
+}
+
+# T62
+test_three_fix_rounds_then_the_check() {
+  new_repo
+  REVIEW_feature_x_r1=major-fixed
+  REVIEW_feature_x_r2=major-fixed
+  REVIEW_feature_x_r3=major-fixed
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_steps_and_prompts
+  drive_to done
+  assert_eq "$(printf '%s\n' feature-x-r1-review feature-x-r2-review feature-x-r3-review \
+    feature-x-check-review)" "$(awk '$1 ~ /-review$/ { print $1 }' "$SANDBOX/steps")"
+  assert_same_commit "$MAIN" "$(base_of feature-x-r1-review)"
+  assert_same_commit "$TARGET" "$(base_of feature-x-r2-review)"
+  assert_same_commit "$(commit_of feature-x-r1-fixes-commit)" "$(base_of feature-x-r3-review)"
+  assert_same_commit "$(commit_of feature-x-r2-fixes-commit)" "$(base_of feature-x-check-review)"
+}
+
+# T63
+test_round_without_a_commit_ends_the_fix_run() {
+  new_repo
+  REVIEW_feature_x_r1=major-fixed
+  FIX_CHANGE_feature_x_r1=0
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_steps
+  drive_to done
+  assert_eq done "$(step_after feature-x-r1-fixes-commit)"
+  assert_no_step final-suite
+  assert_no_step feature-x-check-review
+}
+
+# T64
+test_gates_of_a_fix_run_stop_and_resume_in_the_runs_tree() {
+  new_repo
+  git checkout -q feature/x
+  REVIEW_feature_x_r1=major-blocked
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq "$PROJ" "$TREE"
+  drive_to feature-x-r1-fixes-commit
+  advance
+  next_step
+  assert_stopped
+  assert_contains "$(key NEXT)" "In $PROJ, run /code-skillset:fix-review $W/reviews/01-feature-x-r1"
+
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$REVIEWS/01-feature-x-r1" LOG-3 \
+    status=skipped 'reason=the user fixed it by hand'
+  assert_status 0
+  printf 'fix\n' > "$PROJ/user-fix.txt"
+  resume_run --work-dir "$W"
+  next_step
+  assert_eq feature-x-r1-user-commit "$STEP"
+  assert_eq 'feature-x-r1: fixes from the user' "$(key MESSAGE)"
+
+  fresh_repo
+  REVIEW_feature_x_r1=round-suggestion
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq "$RUN/worktree" "$TREE"
+  drive_to feature-x-r1-polish-commit
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$REVIEWS/01-feature-x-r1" DES-1 \
+    status=queued
+  assert_status 0
+  advance
+  next_step
+  assert_stopped
+  case $(key REASON) in
+    'feature-x-r1-polish gate:'*) ;;
+    *) fail "REASON does not start with 'feature-x-r1-polish gate:': $(key REASON)" ;;
+  esac
+  assert_contains "$(key REASON)" queued
+  assert_contains "$(key NEXT)" "$TREE"
+}
+
+# T65
+test_red_round_tests_go_to_two_triages_then_stop() {
+  local attempt
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-tests
+  rec red
+  assert_status 0
+  for attempt in 1 2; do
+    next_step
+    assert_eq feature-x-r1-tests-triage "$STEP"
+    assert_eq "$attempt" "$(key ATTEMPT)"
+    assert_eq 'python3 -m unittest tests.test_sty' "$(keys TESTS)"
+    assert_eq none "$(key PLAN_FILE)"
+    rec red
+    assert_status 0
+  done
+  next_step
+  assert_stopped
+  assert_eq 'python3 -m unittest tests.test_sty' "$(key DETAIL)"
+}
+
+# T66
+test_major_issue_in_the_final_check_stops_nothing() {
+  new_repo
+  REVIEW_feature_x_check=check-major
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_steps
+  drive_to done
+  assert_eq "$(printf '%s\n' final-suite final-suite-commit feature-x-check-review \
+    feature-x-check-validate done)" "$(steps_after feature-x-r1-fixes-commit)"
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+}
+
+# T67
+test_fix_batch() {
+  local commits commit issues
+  new_repo
+  REVIEW_feature_x_r1=below-major
+  REVIEW_feature_x_check=check-major
+  start_run feature/x --fix --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" feature/x
+  assert_word "$stdout" main
+  assert_word "$stdout" "$(git -C "$PROJ" rev-parse --short "$MAIN")"
+  assert_contains "$stdout" '`worktree/` on `feature/x`'
+  assert_line_starts "$(section Reviews)" \
+    '- [01-feature-x-r1](../01-feature-x-r1/status.md): 1 Suggestion, 1 Style; 2 confirmed'
+  assert_line_starts "$(section Reviews)" \
+    '- [02-feature-x-check](../02-feature-x-check/status.md): 1 Major; 1 confirmed'
+  commits=$(git -C "$PROJ" rev-list "$TARGET..feature/x")
+  [ -n "$commits" ] || fail "the run made no commit on feature/x"
+  for commit in $commits; do
+    assert_word "$(section Commits)" "$(git -C "$PROJ" rev-parse --short "$commit")"
+  done
+  issues=$(section 'Issues That Need You')
+  assert_contains "$issues" 'DES-1 | Suggestion | awaiting-decision'
+  assert_contains "$issues" 'STY-1 | Style | blocked'
+  case $issues in *SEC-1*) fail "Issues That Need You names SEC-1: $issues" ;; esac
+  assert_line_starts "$(section 'Final Check Issues')" '- SEC-1 | Major |'
+  assert_contains "$(section 'Final Check Issues')" \
+    "Run /code-skillset:fix-review $W/reviews/02-feature-x-check on \`feature/x\`."
+  assert_contains "$(section 'Last Whole-Suite Run')" 'final-suite: ok'
+  assert_contains "$(section Worktree)" Removed.
+  assert_eq 'Nothing was pushed or merged.' "$(printf '%s\n' "$stdout" | tail -n 1)"
+}
+
+# T68
+test_completed_fix_run_frees_the_branch_and_a_run_in_place_removes_nothing() {
+  local recorded listed commit file
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to done
+  run git -C "$PROJ" checkout -q feature/x
+  assert_status 0
+  recorded=$(awk -F ' *[|] *' '/^## / { exit } $5 ~ /^[0-9a-f]+$/ { print $5 }' "$LOG" | sort -u)
+  [ -n "$recorded" ] || fail "the run log records no commit: $(rows)"
+  listed=$(git -C "$PROJ" log --format=%H "$TARGET..feature/x")
+  for commit in $recorded; do
+    grep -q -x -F -e "$commit" <<< "$listed" ||
+      fail "$(printf 'git log %s..feature/x lacks %s:\n%s' "$TARGET" "$commit" "$listed")"
+  done
+  for file in "$RUN/run.md" "$REVIEWS/01-feature-x-r1/report.md" \
+    "$REVIEWS/02-feature-x-check/report.md"; do
+    [ -f "$file" ] || fail "$file is missing"
+  done
+
+  fresh_repo
+  git checkout -q feature/x
+  start_run feature/x --fix --work-dir "$W"
+  assert_eq "$PROJ" "$TREE"
+  drive_to done
+  assert_eq 1 "$(worktree_count)"
+  assert_eq feature/x "$(git -C "$PROJ" symbolic-ref --short HEAD)"
+  assert_eq '' "$(git -C "$PROJ" status --porcelain)"
+  assert_eq "$(commit_of feature-x-r1-fixes-commit)" "$(git -C "$PROJ" rev-parse HEAD)"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_line_starts "$(section Worktree | awk 'NF { print; exit }')" None:
+}
+
+# Prints each paragraph and each list item of the Markdown file $1 as one line.
+blocks() {
+  awk '
+    function flush() { if (text ~ /[^ ]/) print substr(text, 2); text = "" }
+    /^[ \t]*$/ || /^[ \t]*([-*+] |[0-9]+[.] |#|[|]|```|~~~)/ { flush() }
+    /^[ \t]*$/ { next }
+    { sub(/^[ \t]+/, ""); text = text " " $0 }
+    END { flush() }
+  ' "$1"
+}
+
+# T69
+test_triage_brief_covers_a_run_without_a_plan() {
+  local brief=$REPO/shared-scripts/TRIAGE.md input
+  input=$(blocks "$brief" | grep -E -e '^([-*+] )?`?PLAN_FILE`?') ||
+    fail "TRIAGE.md has no PLAN_FILE input line"
+  assert_contains "$input" none
+  sentences "$brief" | grep -E -e 'PLAN_FILE`? is `?none' | grep -q -i 'existing test' ||
+    fail "no sentence of TRIAGE.md says that every failing test is an existing test when PLAN_FILE is none"
+}
+
+# T70
+test_skill_states_its_contract() {
+  local skill_md=$REPO/skills/run-review-flow/SKILL.md front hint body text word kind
+  front=$(awk 'NR == 1 && $0 == "---" { on = 1; next } on && $0 == "---" { exit } on' "$skill_md")
+  grep -q -x -F 'disable-model-invocation: true' <<< "$front" ||
+    fail "the frontmatter lacks disable-model-invocation: true"
+  hint=$(grep '^argument-hint:' <<< "$front") || fail "the frontmatter has no argument-hint line"
+  for word in '[target]' '[base]' --fix --work-dir --fetch; do
+    assert_contains "$hint" "$word"
+  done
+  body=$(awk 'NR == 1 && $0 == "---" { front = 1; next } front { if ($0 == "---") front = 0; next } 1' \
+    "$skill_md")
+  assert_contains "$body" 'run.py next'
+  assert_contains "$body" record
+  assert_contains "$body" commit
+  text=$(sentences "$skill_md")
+  printf '%s\n' "$text" | grep -F 'MUST NOT' | grep -q -i order ||
+    fail "no MUST NOT sentence of SKILL.md rules out choosing the order of steps"
+  printf '%s\n' "$text" | grep -F 'MUST NOT' | grep -q -i 'source code' ||
+    fail "no MUST NOT sentence of SKILL.md rules out reading source code"
+  for kind in probe find-tests run-tests triage child commit; do
+    grep -q -E -e "^[|][[:space:]]*\`?$kind\`?[[:space:]]*[|]" "$skill_md" ||
+      fail "the KIND table of SKILL.md has no row for $kind"
+  done
+  assert_contains "$body" --folder
+  assert_contains "$body" scratch
+  grep -q -i root <<< "$body" || fail "SKILL.md does not name the repository root in the reviews folder order"
+  printf '%s\n' "$text" | grep -F 'MUST NOT' | grep -i -E 'in[ -]place' | grep -q -i tree ||
+    fail "no MUST NOT sentence of SKILL.md keeps the user from changing the tree of a run in place"
+  printf '%s\n' "$text" | grep -i child | grep -i stop | grep -q -i -E 'rerun|re-run' ||
+    fail "no sentence of SKILL.md tells the user to stop a running child before a rerun"
+}
+
+# T71: the search patterns are built from two pieces, so that this test does not match itself.
+test_docs_name_both_flows_and_no_old_name_remains() {
+  local readme=$REPO/README.md slash='/imp' tick='`imp'
+  awk 'index($0, "| `run-review-flow` |") == 1 { a = 1 } index($0, "| `implement-flow` |") == 1 { b = 1 }
+    END { exit !(a && b) }' "$readme" ||
+    fail "the README skills table lacks a row that starts with the run-review-flow or the implement-flow cell"
+  awk -v RS= '{
+      text = ""
+      n = split($0, lines, "\n")
+      for (i = 1; i <= n; i++) if (lines[i] !~ /^[|]/) text = text " " lines[i]
+      if (tolower(text) ~ /python/ && index(text, "implement-flow") && index(text, "run-review-flow")) found = 1
+    }
+    END { exit !found }' "$readme" ||
+    fail "no Python note of the README names both implement-flow and run-review-flow"
+  sentences "$REPO/CLAUDE.md" | grep -F -e '-flow' | grep -q -F MUST ||
+    fail "no sentence of CLAUDE.md states the -flow rule with MUST"
+  run git -C "$REPO" grep -n -F -e "${slash}lement " -e "${tick}lement\`" -- . ':(exclude)tests/fixtures/'
+  assert_eq '' "$stdout"
+  assert_status 1
+}

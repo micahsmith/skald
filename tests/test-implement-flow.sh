@@ -2199,3 +2199,16 @@ test_rerun_inside_the_polish_pass_repeats_and_skips_no_step() {
   drive_to done
   assert_eq "$(polish_steps)" "$(steps_after suite-commit)"
 }
+
+# T58: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_shared_step_kinds_print_the_keys_of_the_fixture() {
+  new_run
+  ON_STEP=collect_kind_keys
+  drive_to t1-tier-tests
+  rec red
+  assert_status 0
+  next_step
+  assert_eq t1-tier-tests-triage "$STEP"
+  collect_kind_keys
+  assert_kind_keys
+}

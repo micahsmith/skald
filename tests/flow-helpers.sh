@@ -160,3 +160,24 @@ collect_prompts() {
 prompt_of() {
   awk -v step="$1" '$1 == step { sub(/^[^ ]+ /, ""); print; exit }' "$SANDBOX/prompts"
 }
+
+# Appends "<KIND> <key names>" to $SANDBOX/kind-keys at the first step of each kind that
+# tests/fixtures/flow/keys.txt lists. A key on adjacent lines, such as TESTS, is named once.
+collect_kind_keys() {
+  local kind
+  kind=$(key KIND)
+  [ -n "$kind" ] || return 0
+  grep -q "^$kind " "$REPO/tests/fixtures/flow/keys.txt" || return 0
+  ! grep -q "^$kind " "$SANDBOX/kind-keys" 2> /dev/null || return 0
+  printf '%s %s\n' "$kind" "$(printf '%s\n' "$OUT" | sed 's/=.*//' | uniq | paste -s -d ' ' -)" \
+    >> "$SANDBOX/kind-keys"
+}
+
+# Fails unless collect_kind_keys saved each line of tests/fixtures/flow/keys.txt, and each line
+# starts with the 7 keys that every step prints.
+assert_kind_keys() {
+  local keys=$REPO/tests/fixtures/flow/keys.txt
+  assert_eq "$(sort "$keys")" "$(sort "$SANDBOX/kind-keys" 2> /dev/null)"
+  assert_eq '' "$(awk '$2 " " $3 " " $4 " " $5 " " $6 " " $7 " " $8 != common' \
+    common='STEP KIND ATTEMPT WORK_DIR WORKTREE SPEC SUBSET' "$SANDBOX/kind-keys")"
+}
