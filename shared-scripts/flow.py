@@ -15,7 +15,7 @@ import sys
 # triage.py sits beside the link to this file, not beside its target, so the path stays unresolved.
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 DETAIL_LINE = re.compile(r"^([A-Z][A-Z_]*):( |$)")
-HEADER_LINE = re.compile(r"^- \*\*([A-Za-z]+):\*\* (.*)$")
+HEADER_LINE = re.compile(r"^- \*\*([A-Za-z ]+):\*\* (.*)$")
 STEP_HEAD = "| Step | Attempt | Result | Commit | Detail |"
 HASH_HEAD = "| Entry | Hash |"
 BATCH_HEADING = "## Final Batch"
@@ -170,6 +170,8 @@ class Run:
     - tree: the WORKTREE key, and where commit runs;
     - work_dir: the WORK_DIR key, and the child's added folder;
     - reviews: the folder of the review directories;
+    - reviews_after: the number at or below which a review directory is not new to the run. It
+      defaults to 0;
     - start: the commit that last_commit returns when no row holds one;
     - spec: the SPEC key's path, or None;
     - the methods below that raise NotImplementedError.
@@ -178,6 +180,7 @@ class Run:
 
     HEADER_ORDER = ()
     RESULTS = RESULTS
+    reviews_after = 0
 
     def __init__(self, log_path):
         self.log = read_log(log_path, self.TITLE, self.HEADER_ORDER)
@@ -533,13 +536,14 @@ def reviewed_head(run, label):
 
 def new_review(run, label):
     """Returns the REVIEW detail line of the highest-numbered review directory of the label that
-    holds report.md and that no row records, or None when there is none."""
+    holds report.md, that no row records, and that is numbered above run.reviews_after, or None
+    when there is none."""
     recorded = {value for row in run.log.rows for value in row.values("REVIEW")}
     pattern = re.compile(fr"^(\d+)-{re.escape(label)}$")
     found = []
     for name in os.listdir(run.reviews) if os.path.isdir(run.reviews) else []:
         match = pattern.match(name)
-        if not match:
+        if not match or int(match.group(1)) <= run.reviews_after:
             continue
         relative = os.path.relpath(os.path.join(run.reviews, name), run.log_dir)
         if relative not in recorded and os.path.isfile(

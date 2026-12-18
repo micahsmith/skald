@@ -480,6 +480,19 @@ test_failing_child_retries_once_then_stops_and_resumes() {
   assert_eq 1 "$(key ATTEMPT)"
 }
 
+test_a_review_child_that_makes_no_folder_does_not_adopt_an_earlier_runs_folder() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  drive_to done
+  [ -f "$REVIEWS/01-feature-x-r1/report.md" ] || fail "run 01 left no review directory"
+  start_run feature/x --work-dir "$W"
+  assert_eq 01 "$(header 'Reviews after' | sed 's/^[^:]*:\*\* //')"
+  drive_to feature-x-r1-review
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+}
+
 # T46
 test_failed_probe_stops_and_a_resume_reruns_it() {
   new_repo
@@ -656,4 +669,30 @@ test_git_error_is_reported() {
   GIT_TEST_ASSUME_DIFFERENT_OWNER=1 try_start feature/x --work-dir "$W"
   assert_status 1
   assert_contains "$stdout$stderr" "dubious ownership"
+}
+
+# A target that changes Claude Code configuration files draws one WARNING naming them, and the run
+# goes on. A target that does not, draws none.
+test_config_files_on_the_target_warn() {
+  new_repo
+  try_start feature/x --work-dir "$PROJ/scratch/a"
+  assert_status 0
+  assert_eq '' "$(grep '^WARNING:' <<< "$stderr" || true)"
+  git checkout -q feature/x
+  mkdir -p .claude/skills/s sub
+  printf 'h\n' > .claude/skills/s/SKILL.md
+  printf 'c\n' > CLAUDE.md
+  printf 'c\n' > sub/.mcp.json
+  git add -A
+  git commit -q -m 'Add config'
+  git checkout -q main
+  try_start feature/x --work-dir "$PROJ/scratch/b"
+  assert_status 0
+  assert_eq 1 "$(grep -c '^WARNING:' <<< "$stderr")"
+  local warning
+  warning=$(grep '^WARNING:' <<< "$stderr")
+  assert_contains "$warning" '.claude/skills/s/SKILL.md'
+  assert_contains "$warning" 'CLAUDE.md'
+  assert_contains "$warning" 'sub/.mcp.json'
+  assert_contains "$warning" 'trust check'
 }

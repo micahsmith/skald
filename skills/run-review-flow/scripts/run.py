@@ -33,11 +33,13 @@ USAGE = """Usage:
   run.py batch <run-log>"""
 LOG_NAME = "run.md"
 RUN_FOLDER = re.compile(r"^run-(\d+)-(.+)$")
+REVIEW_FOLDER = re.compile(r"^(\d+)-.+$")
 TARGET_LINE = re.compile(r"^`([^`]+)` at `([0-9a-f]+)`$")
 BASE_LINE = re.compile(r"^`([^`]+)`, merge-base `([0-9a-f]+)`$")
 TREE_LINE = re.compile(r"^`worktree/`, detached at `([0-9a-f]+)`$")
 FOLDER_LINE = re.compile(r"^`(--work-dir|--base) ([^`]+)`$")
 REPOSITORY_LINE = re.compile(r"^`([^`]+)`$")
+REVIEWS_AFTER_LINE = re.compile(r"^(\d+)$")
 PROMPT_OPTIONS = {"--work-dir": "--work-dir", "--folder": "--base"}
 
 
@@ -45,8 +47,8 @@ class Run(flow.Run):
     """A run log of run-review-flow, and the replay state of its rows."""
 
     TITLE = "Review Run"
-    HEADER_ORDER = ("Target", "Base", "Mode", "Tree", "Folder", "Repository", "Tests", "Skills",
-                    "Status")
+    HEADER_ORDER = ("Target", "Base", "Mode", "Tree", "Folder", "Repository", "Reviews after",
+                    "Tests", "Skills", "Status")
 
     def __init__(self, log_path):
         super().__init__(log_path)
@@ -59,6 +61,7 @@ class Run(flow.Run):
         header_match(self.log, "Tree", TREE_LINE)
         self.prompt_option, self.work_dir = header_match(self.log, "Folder", FOLDER_LINE)
         self.repository = header_match(self.log, "Repository", REPOSITORY_LINE)[0]
+        self.reviews_after = int(header_match(self.log, "Reviews after", REVIEWS_AFTER_LINE)[0])
         folder = RUN_FOLDER.match(os.path.basename(self.log_dir))
         if not folder:
             fail(f"the run log {log_path} is not in a run folder named run-<NN>-<target label>. "
@@ -402,6 +405,28 @@ def check_new(cwd, repository, name, ref, base, trees, reviews):
     return commit, base, merge_base.stdout.strip()
 
 
+def warn_on_config(repository, merge_base, commit):
+    """Warns when the diff from merge_base to commit touches files that Claude Code loads from the
+    working folder."""
+    diff = git(repository, "diff", "--name-only", "-z", merge_base, commit)
+    if diff.returncode != 0:
+        return
+    touched = [path for path in diff.stdout.split("\0") if path and (
+        ".claude" in path.split("/")[:-1]
+        or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "CLAUDE.local.md", ".mcp.json"))]
+    if touched:
+        sys.stderr.write("WARNING: the target changes Claude Code configuration files, "
+                         f"{', '.join(f'`{path}`' for path in touched)}. Child sessions load "
+                         "them from the run's tree without a trust check\n")
+
+
+def last_review_number(reviews):
+    """Returns the highest number of a review directory in reviews, or 0."""
+    numbers = [int(match.group(1)) for match in map(REVIEW_FOLDER.match, os.listdir(reviews))
+               if match and os.path.isdir(os.path.join(reviews, match.group(0)))]
+    return max(numbers, default=0)
+
+
 def create(repository, name, ref, commit, base, merge_base, reviews, option, folder):
     """Creates the run folder, its worktree, and its run log. Returns the Run."""
     label = target_label(repository, name, ref, commit)
@@ -431,6 +456,7 @@ def create(repository, name, ref, commit, base, merge_base, reviews, option, fol
         "Tree": f"`worktree/`, detached at `{commit}`",
         "Folder": f"`{PROMPT_OPTIONS[option]} {folder}`",
         "Repository": f"`{repository}`",
+        "Reviews after": f"{last_review_number(reviews):02d}",
         "Status": "running",
     }
     Log(os.path.join(run_dir, LOG_NAME), prefix=Run.TITLE, order=Run.HEADER_ORDER, title=name,
@@ -464,6 +490,7 @@ def start(args):
         if name:
             check_safe("target name", name)
     commit, base, merge_base = check_new(cwd, repository, name, ref, base, trees, reviews)
+    warn_on_config(repository, merge_base, commit)
     run = create(repository, name, ref, commit, base, merge_base, reviews, option, folder)
     print_start(run, "no")
     return 0
