@@ -10,6 +10,12 @@ next_step() {
   STEP=$(key STEP)
 }
 
+# Fails unless OUT is the 4-line stop block.
+assert_stopped() {
+  assert_eq stopped "$(key STEP)"
+  assert_eq 'STEP REASON DETAIL NEXT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
+}
+
 # Prints the value of the first $1= line of OUT.
 key() {
   printf '%s\n' "$OUT" |

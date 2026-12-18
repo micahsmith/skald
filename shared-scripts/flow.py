@@ -5,6 +5,7 @@ Exit codes: 0 done, 1 refused with the reason on stdout, 2 cannot run with one E
 stderr.
 """
 
+import collections
 import functools
 import os
 import re
@@ -21,23 +22,33 @@ BATCH_HEADING = "## Final Batch"
 SKILLS = ("deep-review", "validate-review", "fix-review")
 FINAL_ROUNDS = 3
 ATTEMPTS = 2
-# FR-30 ranks severities Blocking, Major, Suggestion, Style. SEVERITIES in
+# Severities rank Blocking, Major, Suggestion, Style. SEVERITIES in
 # skills/validate-review/scripts/triage.py and the --min-sev case in
 # skills/deep-review/scripts/prepare-review.sh copy this ranking, so the three copies MUST change
 # together. BELOW_MAJOR MUST list every severity ranked after LOOP_FLOOR.
 SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 BELOW_MAJOR = ("Suggestion", "Style")
 LOOP_FLOOR = "Major"
+
+
+def rank(severity):
+    # A severity outside SEVERITIES counts as Major.
+    return SEVERITIES.index(severity if severity in SEVERITIES else "Major")
+
+
 # VERDICTS copies VERDICTS in skills/validate-review/scripts/triage.py. CONFIRMED copies the
 # verdicts that shown_status in triage.py counts as validated: all but open, rejected, and unclear.
 # The copies MUST change together.
 VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
 CONFIRMED = ("confirmed", "confirmed-alt")
+# The verdicts that shown_status in triage.py shows as themselves. Every other verdict shows as
+# validated. test_rank_and_verdict_copies_agree compares this copy with triage.py's.
+SHOWN_AS_VERDICT = ("open", "rejected", "unclear")
 # The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
 # a fixed row.
 NEEDS_USER = ("unclear", "blocked", "awaiting-decision")
 # The characters that reach a child step's prompt without shell expansion or splitting.
-SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+$")
+SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+\Z")
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
 RERUN = ("red", "deviation")
@@ -199,6 +210,10 @@ class Run:
     def resume_command(self):
         """Returns the text after "Then run " in a stop's NEXT, without the period."""
         raise NotImplementedError
+
+    def finish(self):
+        """Runs once, when no step is left, before final_batch. A flow MAY do its completion work
+        here."""
 
     def final_batch(self):
         """Returns the text of the Final Batch section, after its heading."""
@@ -677,58 +692,72 @@ def final_check_issues(run, label, where):
         "", f"Run /{run.skill_names[2]} {folder} {where}."]
 
 
-def reviews_section(run, reviews):
-    """Returns the lines of the batch section "Reviews", after its heading. reviews lists REVIEW
-    values. Each review gets a line with a link to its status.md and its review_counts."""
-    lines = [f"- [{os.path.basename(review)}]({review}/status.md): "
-             f"{review_counts(os.path.join(run.log_dir, review))}" for review in reviews]
+def review_tables(run, reviews):
+    """Returns one (review, validation rows, fixes rows) tuple for each REVIEW value in reviews,
+    reading each file once. The rows come from review_table."""
+    tables = []
+    for review in reviews:
+        folder = os.path.join(run.log_dir, review)
+        tables.append((review, review_table(folder, "validation.md"),
+                       review_table(folder, "fixes.md")))
+    return tables
+
+
+def reviews_section(tables):
+    """Returns the lines of the batch section "Reviews", after its heading. tables comes from
+    review_tables. Each review gets a line with a link to its status.md and its review_counts."""
+    lines = [f"- [{os.path.basename(review)}]({review}/status.md): {review_counts(rows)}"
+             for review, rows, _ in tables]
     return lines or ["None."]
 
 
-def review_counts(folder):
-    """Returns the nonzero counts of the rows of the review directory's validation.md, by severity
+def review_counts(rows):
+    """Returns the nonzero counts of the validation.md rows of a review, by severity
     in the order of SEVERITIES, then by verdict in the order of VERDICTS, as "1 Major; 1
     confirmed". A severity outside SEVERITIES counts as Major."""
-    rows = review_table(folder, "validation.md")
     if not rows:
         return "no issues"
-    severities = [row.get("Severity") if row.get("Severity") in SEVERITIES else LOOP_FLOOR
-                  for row in rows]
+    severities = [SEVERITIES[rank(row.get("Severity"))] for row in rows]
     verdicts = [row.get("Verdict") for row in rows]
-    return "; ".join(", ".join(f"{found.count(name)} {name}" for name in names if name in found)
-                     for names, found in ((SEVERITIES, severities), (VERDICTS, verdicts)))
+
+    def counts(names, found):
+        tally = collections.Counter(found)
+        return ", ".join(f"{tally[name]} {name}" for name in names if tally[name])
+
+    return "; ".join(part for part in (counts(SEVERITIES, severities), counts(VERDICTS, verdicts))
+                     if part)
 
 
-def issues_section(run, reviews):
-    """Returns the lines of the batch section "Issues That Need You", after its heading. reviews
-    lists REVIEW values. Each review with open_issues gets a link to its status.md, then those
-    issues."""
+def issues_section(tables):
+    """Returns the lines of the batch section "Issues That Need You", after its heading. tables
+    comes from review_tables. Each review with open_issues gets a link to its status.md, then
+    those issues."""
     lines = []
-    for review in reviews:
-        issues = open_issues(os.path.join(run.log_dir, review))
+    for review, validation, fixes in tables:
+        issues = open_issues(validation, fixes)
         if issues:
             lines += status_link(review) + issues + [""]
     return lines[:-1] or ["None."]
 
 
-def open_issues(folder):
-    """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of the review
-    directory that needs the user: a shown status in NEEDS_USER, or a confirmed verdict without a
-    fixed row. Issues come in the order of SEVERITIES, then of validation.md. The shown status
+def open_issues(validation, fixes):
+    """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of a review,
+    given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, or a confirmed verdict
+    without a fixed row. Issues come in the order of SEVERITIES, then of validation.md. The shown status
     follows shown_status in skills/validate-review/scripts/triage.py."""
     statuses = {}
-    for row in review_table(folder, "fixes.md"):
+    for row in fixes:
         for ident in row.get("ID", "").split(","):
             statuses.setdefault(ident.strip(), row.get("Status"))
     found = []
-    for row in review_table(folder, "validation.md"):
+    for row in validation:
         verdict = row.get("Verdict")
         status = statuses.get(row.get("ID", "").split(",")[0].strip())
-        shown = status or (verdict if verdict in ("open", "rejected", "unclear") else "validated")
+        shown = status or (verdict if verdict in SHOWN_AS_VERDICT else "validated")
         if shown in NEEDS_USER or (verdict in CONFIRMED and status != "fixed"):
             severity = row.get("Severity")
-            rank = SEVERITIES.index(severity if severity in SEVERITIES else LOOP_FLOOR)
-            found.append((rank, f"- {row.get('ID')} | {severity} | {shown} | {row.get('Title')}"))
+            line = f"- {row.get('ID')} | {severity} | {shown} | {row.get('Title')}"
+            found.append((rank(severity), line))
     return [line for _, line in sorted(found, key=lambda pair: pair[0])]
 
 
@@ -923,6 +952,7 @@ def command_next(run_class, log_path):
         print_stop(record_stop(run, found, max(1, len(run.tries(found.step)))))
         return 0
     if found is None:
+        run.finish()
         run.log.batch = run.final_batch()
         run.log.header["Status"] = "complete"
         run.log.write()

@@ -73,14 +73,15 @@ RETURN_KEYS = (
     "ID", "VERDICT", "JUDGMENT", "RISK", "FOOTPRINT", "GROUP", "REASON", "FIX", "OPTIONS",
     "RECOMMEND", "DEVIATES", "STATUS", "FILES", "TESTS", "NEEDS", "NOTE",
 )
+# VERDICTS in shared-scripts/flow.py copies this list, so the two copies MUST change together.
 VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
 STATUSES = (
     "open", "validated", "queued", "awaiting-decision", "in-progress", "fixed", "blocked",
     "skipped", "rejected", "unclear",
 )
-# FR-30 ranks severities Blocking, Major, Suggestion, Style. BELOW_MAJOR in shared-scripts/flow.py
-# and the --min-sev case in skills/deep-review/scripts/prepare-review.sh copy this ranking, so the
-# three copies MUST change together.
+# Severities rank Blocking, Major, Suggestion, Style. SEVERITIES and BELOW_MAJOR in
+# shared-scripts/flow.py and the --min-sev case in skills/deep-review/scripts/prepare-review.sh copy
+# this ranking, so the copies MUST change together.
 SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 PARTS = ("Approvals:", "Choices:", "Not Fixed:", "Discuss:", "Queued:")
 RETRY = "Retry after a blocked return. The first fixer wrote:"

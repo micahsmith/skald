@@ -38,7 +38,7 @@ BASE_LINE = re.compile(r"^`([^`]+)`, merge-base `([0-9a-f]+)`$")
 TREE_LINE = re.compile(r"^`worktree/`, detached at `([0-9a-f]+)`$")
 FOLDER_LINE = re.compile(r"^`(--work-dir|--base) ([^`]+)`$")
 REPOSITORY_LINE = re.compile(r"^`([^`]+)`$")
-FOLDER_OPTIONS = {"--work-dir": "--work-dir", "--folder": "--base"}
+PROMPT_OPTIONS = {"--work-dir": "--work-dir", "--folder": "--base"}
 
 
 class Run(flow.Run):
@@ -57,13 +57,19 @@ class Run(flow.Run):
             fail(f"the run log {log_path} has no Mode line that names review. Restore the line "
                  "that run.py start wrote.")
         header_match(self.log, "Tree", TREE_LINE)
-        self.folder_option, self.work_dir = header_match(self.log, "Folder", FOLDER_LINE)
+        self.prompt_option, self.work_dir = header_match(self.log, "Folder", FOLDER_LINE)
         self.repository = header_match(self.log, "Repository", REPOSITORY_LINE)[0]
         folder = RUN_FOLDER.match(os.path.basename(self.log_dir))
         if not folder:
             fail(f"the run log {log_path} is not in a run folder named run-<NN>-<target label>. "
                  "Pass the RUN_LOG path that run.py start printed.")
         self.label = folder.group(2)
+        for what, value in (("target name", self.target), ("base name", self.base),
+                            ("folder path", self.work_dir), ("label", self.label)):
+            if not flow.SAFE_PROMPT_TEXT.match(value):
+                fail(f"the run log {log_path} holds a {what} with a character outside letters, "
+                     "digits, and . / _ @ + -. The shell would expand or split it in the child "
+                     "step's prompt. Restore the value that run.py start wrote.")
         self.tree = os.path.join(self.log_dir, "worktree")
         self.reviews = os.path.dirname(self.log_dir)
         self.spec = None
@@ -75,7 +81,7 @@ class Run(flow.Run):
         yield flow.validate_step(self, label, flow.review_folder(self, label))
 
     def review_prompt(self, label, base, floor):
-        prompt = (f"/{self.skill_names[0]} {self.start} {base} {self.folder_option} "
+        prompt = (f"/{self.skill_names[0]} {self.start} {base} {self.prompt_option} "
                   f"{self.work_dir} --label {label}")
         if floor:
             prompt += " --min-sev " + floor
@@ -86,20 +92,22 @@ class Run(flow.Run):
 
     def resume_command(self):
         command = f"/run-review-flow {self.target}"
-        if self.folder_option == "--work-dir":
+        if self.prompt_option == "--work-dir":
             command += f" --work-dir {self.work_dir}"
         return command
 
+    def finish(self):
+        self.worktree_result = remove_worktree(self)
+
     def final_batch(self):
-        """Removes the worktree, then returns the batch, whose last section tells what happened to
-        the worktree."""
-        worktree = remove_worktree(self)
-        reviews = flow.recorded_reviews(self)
+        """Returns the batch, whose last section tells what finish did to the worktree."""
+        worktree = self.worktree_result
+        tables = flow.review_tables(self, flow.recorded_reviews(self))
         lines = ["", f"Target `{self.target}` at `{short(self, self.start)}`, base `{self.base}`, "
                      f"merge-base `{short(self, self.merge_base)}`.",
                  f"Tree: {self.log.header['Tree']}."]
-        lines += ["", "### Reviews", ""] + flow.reviews_section(self, reviews)
-        lines += ["", "### Issues That Need You", ""] + flow.issues_section(self, reviews)
+        lines += ["", "### Reviews", ""] + flow.reviews_section(tables)
+        lines += ["", "### Issues That Need You", ""] + flow.issues_section(tables)
         lines += ["", "### Worktree", "", worktree]
         return "\n".join(lines) + "\n"
 
@@ -142,7 +150,7 @@ def parse_start(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg in FOLDER_OPTIONS:
+        if arg in PROMPT_OPTIONS:
             if index + 1 == len(args) or not args[index + 1] or args[index + 1].startswith("-"):
                 usage_error(f"run.py start {arg} needs a folder")
             if arg in folders:
@@ -178,8 +186,8 @@ def worktrees(cwd):
     repository."""
     listed = git(cwd, "worktree", "list", "--porcelain")
     if listed.returncode != 0:
-        raise Refused(f"the folder {cwd} is not inside a git repository. Run start in the "
-                      "repository to review")
+        raise Refused(f"git cannot list the worktrees of {cwd}: {' '.join(listed.stderr.split())}. "
+                      "Run start in the repository to review")
     return [line[len("worktree "):] for line in listed.stdout.split("\n")
             if line.startswith("worktree ")]
 
@@ -194,30 +202,33 @@ def branch_ref(repository, name):
 
 def resolve(repository, name):
     """Returns the full hash of the commit that name names, or None."""
-    done = git(repository, "rev-parse", "--verify", "--quiet",
-               (branch_ref(repository, name) or name) + "^{commit}")
+    done = git(repository, "rev-parse", "--verify", "--quiet", name + "^{commit}")
     return done.stdout.strip() if done.returncode == 0 else None
 
 
 def target_name(cwd, repository, given):
-    """Returns the target name: a branch name as given, else the full hash of a commit. Without
-    given, the target is the current branch of cwd, else its HEAD commit. Returns given when it
-    names nothing, and None when HEAD has no commit."""
+    """Returns the target name and the full ref of its branch, or None for a commit. The name is a
+    branch name as given, else the full hash of a commit. Without given, the target is the current
+    branch of cwd, else its HEAD commit. The name is given when it names nothing, and None when HEAD
+    has no commit."""
     if given is None:
-        branch = git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
+        branch = git(cwd, "symbolic-ref", "--quiet", "HEAD")
         if branch.returncode == 0:
-            return branch.stdout.strip()
-        return resolve(cwd, "HEAD")
-    if branch_ref(repository, given):
-        return given
-    return resolve(repository, given) or given
+            name = re.sub(r"^refs/heads/", "", branch.stdout.strip())
+            return name, branch_ref(cwd, name)
+        return resolve(cwd, "HEAD"), None
+    ref = branch_ref(cwd, given)
+    if ref:
+        return given, ref
+    return resolve(cwd, given) or given, None
 
 
-def target_label(repository, name, commit):
-    """Returns the target label of FR-6: the branch name in lower case, with each run of other
-    characters than a-z and 0-9 as one -, else sha-<short hash> for a commit."""
+def target_label(repository, name, ref, commit):
+    """Returns the target label: the branch name in lower case, with each run of other
+    characters than a-z and 0-9 as one -, else sha-<short hash> for a commit. ref is the branch
+    ref of name, or None."""
     label = ""
-    if branch_ref(repository, name):
+    if ref:
         label = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return label or "sha-" + git_or_fail(repository, "rev-parse", "--short", commit)
 
@@ -230,39 +241,54 @@ def check_safe(what, value):
 
 
 def inside(path, folder):
-    """Tells whether the real path of path is folder's real path or lies under it."""
-    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    """Tells whether path is folder or lies under it. Both MUST be real paths."""
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
 def check_reviews_folder(reviews, trees):
-    """Raises Refused when the reviews folder is inside a linked worktree (FR-14), or inside the
-    main tree, trees[0], where git does not ignore it (FR-13)."""
+    """Raises Refused when the reviews folder is inside a linked worktree, or inside the
+    main tree, trees[0], where git does not ignore it."""
+    real_reviews = os.path.realpath(reviews)
     for tree in trees[1:]:
-        if inside(reviews, tree):
+        if inside(real_reviews, os.path.realpath(tree)):
             raise Refused(f"the reviews folder {reviews} is inside the linked worktree {tree}, so "
                           "removing that worktree would remove the reviews. Pass --work-dir with a "
                           "folder outside every linked worktree")
     main = trees[0]
-    if not inside(reviews, main):
+    real_main = os.path.realpath(main)
+    if not inside(real_reviews, real_main):
         return
-    relative = os.path.relpath(os.path.realpath(reviews), os.path.realpath(main))
-    if relative == "." or git(main, "check-ignore", "-q", relative + "/").returncode != 0:
+    relative = os.path.relpath(real_reviews, real_main)
+    ignored = git(main, "check-ignore", "-q", relative + "/") if relative != "." else None
+    if ignored is not None and ignored.returncode not in (0, 1):
+        fail(f"git check-ignore failed in {main}: {' '.join(ignored.stderr.split())}")
+    if ignored is None or ignored.returncode == 1:
         raise Refused(f"the reviews folder {reviews} is inside the repository {main}, and git "
                       "does not ignore it. Make git ignore it, or pass --work-dir with a folder "
                       "that git ignores or that is outside the repository")
+
+
+def unusable(error, path):
+    fail(f"{error.filename or path}: {error.strerror}. Pass --work-dir or --folder with a folder "
+         "you can read and write")
 
 
 def find_run(reviews, name):
     """Returns the run log of the highest-numbered run folder in reviews whose run log names the
     target name, or None."""
     found = []
-    for entry in os.listdir(reviews) if os.path.isdir(reviews) else []:
-        match = RUN_FOLDER.match(entry)
-        path = os.path.join(reviews, entry, LOG_NAME)
-        if match and os.path.isfile(path) and log_title(path) == name:
-            found.append((int(match.group(1)), path))
-    return max(found)[1] if found else None
+    try:
+        for entry in os.listdir(reviews) if os.path.isdir(reviews) else []:
+            match = RUN_FOLDER.match(entry)
+            path = os.path.join(reviews, entry, LOG_NAME)
+            if match and os.path.isfile(path):
+                found.append((int(match.group(1)), path))
+        for _, path in sorted(found, reverse=True):
+            if log_title(path) == name:
+                return path
+    except OSError as error:
+        unusable(error, reviews)
+    return None
 
 
 def log_title(path):
@@ -274,7 +300,7 @@ def log_title(path):
 
 def next_number(reviews):
     numbers = [int(match.group(1)) for match in map(RUN_FOLDER.match, os.listdir(reviews))
-               if match]
+               if match and os.path.isdir(os.path.join(reviews, match.group(0)))]
     return max(numbers, default=0) + 1
 
 
@@ -290,34 +316,41 @@ def resume_stop(reason, detail, what_next):
 
 
 def check_tree(run):
-    """Returns the Stop of the first check of FR-15 that fails: the worktree is a git worktree, its
+    """Returns the Stop of the first check that fails: the worktree is a git worktree, its
     HEAD is the target commit, and its HEAD descends from the last recorded commit. Else returns
     None."""
-    top = git(run.tree, "rev-parse", "--show-toplevel")
-    found = os.path.realpath(top.stdout.strip()) if top.returncode == 0 else None
+    parsed = git(run.tree, "rev-parse", "--show-toplevel", "HEAD")
+    lines = parsed.stdout.split("\n") if parsed.returncode == 0 else []
+    found = os.path.realpath(lines[0]) if len(lines) >= 2 else None
     if found != os.path.realpath(run.tree):
         return resume_stop(f"the worktree {run.tree} is missing, or is not a git worktree",
                            run.tree,
                            f"Restore the worktree with git -C {run.repository} worktree add "
-                           f"--detach {run.tree} {run.start}")
-    head = git(run.tree, "rev-parse", "HEAD").stdout.strip()
+                           f"-f --detach {run.tree} {run.start}")
+    head = lines[1].strip()
     if head != run.start:
         return resume_stop(f"the worktree's HEAD is {head}, not the target commit {run.start}",
                            run.tree, f"In {run.tree}, run git checkout --detach {run.start}")
     last = run.last_commit()
-    if git(run.tree, "merge-base", "--is-ancestor", last, "HEAD").returncode != 0:
+    if last != head and git(run.tree, "merge-base", "--is-ancestor", last,
+                            "HEAD").returncode != 0:
         return resume_stop(f"the worktree's HEAD does not descend from {last}, the last commit of "
                            "the run", run.tree, f"In {run.tree}, check out {last}")
     return None
 
 
-def resume(log_path, base, fetch):
-    """Resumes the unfinished run of the run log. Returns the exit code."""
-    run = Run(log_path)
+def resume(run, base, fetch):
+    """Resumes the unfinished run. Returns the exit code."""
     if base is not None and base != run.base:
         raise Refused(f"the unfinished run {run.log_dir} reviews in {run.mode} mode against the "
                       f"base {run.base}, not {base}. Repeat the run's arguments to resume it, or "
                       "delete the run folder to start over")
+    recorded = reviews_folder(run.work_dir)
+    if os.path.realpath(recorded) != os.path.realpath(run.reviews):
+        raise Refused(f"the unfinished run was started in {recorded}, but its run folder "
+                      f"{run.log_dir} is now in {run.reviews}, so the recorded folder is stale. "
+                      f"Move the folder back to {os.path.dirname(recorded)}, or delete the run "
+                      "folder to start over")
     if fetch:
         sys.stderr.write("WARNING: --fetch has no effect on a resume, so start fetched nothing.\n")
     # A run whose steps have all passed has only its completion left. The completion removes the
@@ -337,23 +370,27 @@ def resume(log_path, base, fetch):
     return 0
 
 
-def check_new(repository, name, base, trees, reviews):
+def check_new(cwd, repository, name, ref, base, trees, reviews):
     """Runs the checks of a new run that come before any change. Returns the target commit, the
-    base name, and the merge-base. Raises Refused when a check fails."""
+    base name, and the merge-base. ref is the branch ref of name, or None. Raises Refused when a
+    check fails."""
     if not name:
         raise Refused("HEAD has no commit. Name the target")
-    commit = resolve(repository, name)
+    commit = resolve(repository, ref or name)
     if not commit:
         raise Refused(f"the target {name} does not resolve to a commit. Check the name, or fetch "
                       "the branch")
     if base is None:
-        base = next((branch for branch in ("main", "master")
-                     if git(repository, "show-ref", "--verify", "--quiet",
-                            "refs/heads/" + branch).returncode == 0), None)
-        if base is None:
+        base_ref = next((ref for ref in ("refs/heads/main", "refs/heads/master")
+                         if git(repository, "show-ref", "--verify", "--quiet",
+                                ref).returncode == 0), None)
+        if base_ref is None:
             raise Refused("the repository has neither a main nor a master branch. Name the base")
+        base = base_ref[len("refs/heads/"):]
+    else:
+        base_ref = branch_ref(cwd, base)
     check_safe("base name", base)
-    base_commit = resolve(repository, base)
+    base_commit = resolve(cwd, base_ref or base)
     if not base_commit:
         raise Refused(f"the base {base} does not resolve to a commit. Check the name, or fetch "
                       "the branch")
@@ -365,30 +402,34 @@ def check_new(repository, name, base, trees, reviews):
     return commit, base, merge_base.stdout.strip()
 
 
-def create(repository, name, commit, base, merge_base, reviews, option, folder):
+def create(repository, name, ref, commit, base, merge_base, reviews, option, folder):
     """Creates the run folder, its worktree, and its run log. Returns the Run."""
-    os.makedirs(reviews, exist_ok=True)
-    label = target_label(repository, name, commit)
-    number = next_number(reviews)
-    while True:
-        run_dir = os.path.join(reviews, f"run-{number:02d}-{label}")
-        try:
-            os.mkdir(run_dir)
-            break
-        except FileExistsError:
-            number += 1
-    os.mkdir(os.path.join(run_dir, "logs"))
+    label = target_label(repository, name, ref, commit)
+    try:
+        os.makedirs(reviews, exist_ok=True)
+        number = next_number(reviews)
+        while True:
+            run_dir = os.path.join(reviews, f"run-{number:02d}-{label}")
+            try:
+                os.mkdir(run_dir)
+                break
+            except FileExistsError:
+                number += 1
+        os.mkdir(os.path.join(run_dir, "logs"))
+    except OSError as error:
+        unusable(error, reviews)
     tree = os.path.join(run_dir, "worktree")
     added = git(repository, "worktree", "add", "--quiet", "--detach", tree, commit)
     if added.returncode != 0:
         shutil.rmtree(run_dir, ignore_errors=True)
-        fail(f"git worktree add failed: {' '.join(added.stderr.split())}")
+        fail(f"git worktree add failed: {' '.join(added.stderr.split())}. "
+             "Fix the cause that git names, then run start again")
     header = {
         "Target": f"`{name}` at `{commit}`",
         "Base": f"`{base}`, merge-base `{merge_base}`",
         "Mode": "review",
         "Tree": f"`worktree/`, detached at `{commit}`",
-        "Folder": f"`{FOLDER_OPTIONS[option]} {folder}`",
+        "Folder": f"`{PROMPT_OPTIONS[option]} {folder}`",
         "Repository": f"`{repository}`",
         "Status": "running",
     }
@@ -407,22 +448,23 @@ def start(args):
     trees = worktrees(cwd)
     repository = trees[0]
     reviews = reviews_folder(folder)
-    name = target_name(cwd, repository, given)
+    name, ref = target_name(cwd, repository, given)
     if name:
         check_safe("target name", name)
         found = find_run(reviews, name)
-        if found and not Run(found).complete:
-            return resume(found, base, fetch)
+        found_run = Run(found) if found else None
+        if found_run and not found_run.complete:
+            return resume(found_run, base, fetch)
     if fetch:
         fetched = git(repository, "fetch", "--quiet", "--all")
         if fetched.returncode != 0:
             sys.stderr.write("WARNING: git fetch --all failed, so the run uses the local refs: "
                              f"{' '.join(fetched.stderr.split())}\n")
-        name = target_name(cwd, repository, given)
+        name, ref = target_name(cwd, repository, given)
         if name:
             check_safe("target name", name)
-    commit, base, merge_base = check_new(repository, name, base, trees, reviews)
-    run = create(repository, name, commit, base, merge_base, reviews, option, folder)
+    commit, base, merge_base = check_new(cwd, repository, name, ref, base, trees, reviews)
+    run = create(repository, name, ref, commit, base, merge_base, reviews, option, folder)
     print_start(run, "no")
     return 0
 

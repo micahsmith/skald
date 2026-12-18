@@ -86,9 +86,9 @@ if [ "$LABEL_GIVEN" -eq 1 ]; then
 fi
 
 if [ "$FLOOR_GIVEN" -eq 1 ]; then
-  # FR-30 ranks severities Blocking, Major, Suggestion, Style. SEVERITIES in
-  # skills/validate-review/scripts/triage.py and BELOW_MAJOR in shared-scripts/flow.py copy this
-  # ranking, so the three copies MUST change together.
+  # Severities rank Blocking, Major, Suggestion, Style. SEVERITIES in
+  # skills/validate-review/scripts/triage.py and SEVERITIES and BELOW_MAJOR in
+  # shared-scripts/flow.py copy this ranking, so the copies MUST change together.
   case "$FLOOR" in
     Blocking|Major|Suggestion|Style) ;;
     *) die "floor '$FLOOR' is not a severity" \

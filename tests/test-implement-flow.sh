@@ -91,11 +91,6 @@ assert_same_commit() {
   assert_eq "$(git -C "$WT" rev-parse "$1^{commit}")" "$(git -C "$WT" rev-parse "$2^{commit}")"
 }
 
-# Fails unless the text $1 holds $2 as a whole word.
-assert_word() {
-  grep -q -w -F -e "$2" <<< "$1" || fail "$(printf 'expected the word %s in:\n%s' "$2" "$1")"
-}
-
 # Prints the keys of the log's Hashes table, one per line.
 hash_keys() {
   awk '/^## / { on = ($0 == "## Hashes"); next } on && /^[|] / { print $2 }' "$LOG" |
@@ -761,12 +756,6 @@ test_review_variants_match_their_summaries() {
   grep -q -x -F -e '- **Floor:** Major' \
     "$REPO/tests/fixtures/flow/reviews/check-major/report.md" ||
     fail 'the check-major report has no Floor line'
-}
-
-# Fails unless OUT is the 4-line stop block.
-assert_stopped() {
-  assert_eq stopped "$STEP"
-  assert_eq 'STEP REASON DETAIL NEXT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
 }
 
 # Records t1-U1 red twice, and checks the retry and the stop that follows.

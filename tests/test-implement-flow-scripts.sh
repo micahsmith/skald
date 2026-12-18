@@ -267,23 +267,13 @@ test_tester_brief_asks_for_the_plan_id_in_a_comment() {
   esac
 }
 
-# Fails unless $1 is a symlink with a relative target that resolves to the file $2.
-assert_relative_link() {
-  local target
-  [ -L "$1" ] || fail "$1 is not a symlink"
-  target=$(readlink "$1")
-  case $target in /*) fail "$1 links to the absolute path $target" ;; esac
-  [ -f "$2" ] && [ ! -L "$2" ] || fail "$2 is not a regular file"
-  [ "$1" -ef "$2" ] || fail "$1 does not resolve to $2"
-}
-
 # T12
 test_implement_flow_links_the_shared_files() {
   local dir=$REPO/skills/implement-flow name
   for name in flow.py child.sh probe.sh probe_check.py; do
-    assert_relative_link "$dir/scripts/$name" "$REPO/shared-scripts/$name"
+    assert_link_to "$dir/scripts/$name" "$REPO/shared-scripts/$name"
   done
-  assert_relative_link "$dir/TRIAGE.md" "$REPO/shared-scripts/TRIAGE.md"
+  assert_link_to "$dir/TRIAGE.md" "$REPO/shared-scripts/TRIAGE.md"
   [ -f "$dir/scripts/run.py" ] && [ ! -L "$dir/scripts/run.py" ] ||
     fail "skills/implement-flow/scripts/run.py is not a regular file"
 }

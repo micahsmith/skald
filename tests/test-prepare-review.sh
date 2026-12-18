@@ -377,12 +377,21 @@ sys.path.insert(0, sys.argv[1])
 import triage
 consts = {}
 for node in ast.parse(open(sys.argv[2]).read()).body:
-    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED"):
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED", "SHOWN_AS_VERDICT", "NEEDS_USER"):
         consts[node.targets[0].id] = ast.literal_eval(node.value)
 def row(verdict):
     return types.SimpleNamespace(cells={"verdict": verdict})
 validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
+shown_itself = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == v]
+needs = [s for s in triage.STATUSES + triage.VERDICTS if s != "validated" and triage.needs_you(None, s)]
 print("NAMES=" + " ".join(triage.SEVERITIES))
+print("FLOWSEV=" + " ".join(consts["SEVERITIES"]))
+print("FLOWVERDICTS=" + " ".join(consts["VERDICTS"]))
+print("TRIVERDICTS=" + " ".join(triage.VERDICTS))
+print("SHOWN=" + " ".join(consts["SHOWN_AS_VERDICT"]))
+print("SHOWNTRIAGE=" + " ".join(shown_itself))
+print("NEEDSFLOW=" + " ".join(sorted(consts["NEEDS_USER"])))
+print("NEEDSTRIAGE=" + " ".join(sorted(set(needs))))
 print("BELOW=" + " ".join(consts["BELOW_MAJOR"]))
 print("FLOOR=" + consts["LOOP_FLOOR"])
 print("VERDICTS=" + " ".join(validated))
@@ -394,6 +403,10 @@ PY
   floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
   verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
   confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
+  assert_eq "$(sed -n 's/^FLOWSEV=//p' <<< "$values")" "$names"
+  assert_eq "$(sed -n 's/^FLOWVERDICTS=//p' <<< "$values")" "$(sed -n 's/^TRIVERDICTS=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^SHOWN=//p' <<< "$values")" "$(sed -n 's/^SHOWNTRIAGE=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^NEEDSFLOW=//p' <<< "$values")" "$(sed -n 's/^NEEDSTRIAGE=//p' <<< "$values")"
   assert_eq "${names#* $floor }" "$below"
   assert_eq "$confirmed" "$verdicts"
   setup_repo

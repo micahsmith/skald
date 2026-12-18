@@ -41,24 +41,6 @@ new_repo() {
   TARGET=$(git rev-parse feature/x)
 }
 
-# Runs start with the arguments in PROJ, and fails unless it exits 0. Sets OUT to its output, LOG,
-# MODE, TREE, and RESUMED to the values of its keys, RUN to the folder of LOG, and REVIEWS to the
-# folder of RUN.
-start_run() {
-  local here=$PWD
-  cd "$PROJ"
-  run_py start "$@"
-  cd "$here"
-  assert_status 0
-  OUT=$stdout
-  LOG=$(key RUN_LOG)
-  MODE=$(key MODE)
-  TREE=$(key TREE)
-  RESUMED=$(key RESUMED)
-  RUN=$(dirname "$LOG")
-  REVIEWS=$(dirname "$RUN")
-}
-
 # Runs start with the arguments in PROJ, whatever its exit code, and sets OUT to its output.
 try_start() {
   local here=$PWD
@@ -66,6 +48,20 @@ try_start() {
   run_py start "$@"
   cd "$here"
   OUT=$stdout
+}
+
+# Runs start with the arguments in PROJ, and fails unless it exits 0. Sets OUT to its output, LOG,
+# MODE, TREE, and RESUMED to the values of its keys, RUN to the folder of LOG, and REVIEWS to the
+# folder of RUN.
+start_run() {
+  try_start "$@"
+  assert_status 0
+  LOG=$(key RUN_LOG)
+  MODE=$(key MODE)
+  TREE=$(key TREE)
+  RESUMED=$(key RESUMED)
+  RUN=$(dirname "$LOG")
+  REVIEWS=$(dirname "$RUN")
 }
 
 # Prints the header line of the run log whose label is $1.
@@ -94,22 +90,11 @@ push_from_clone() {
   R=$(git -C "$clone" rev-parse HEAD)
 }
 
-# Fails unless OUT is the 4-line stop block.
-assert_stopped() {
-  assert_eq stopped "$(key STEP)"
-  assert_eq 'STEP REASON DETAIL NEXT' "$(printf '%s\n' "$OUT" | sed 's/=.*//' | paste -s -d ' ' -)"
-}
-
 assert_ends_with() {
   case $1 in
     *"$2") ;;
     *) fail "$(printf 'expected text ending with: %s\nactual:\n%s' "$2" "$1")" ;;
   esac
-}
-
-# Fails unless the text $1 holds $2 as a whole word.
-assert_word() {
-  grep -q -w -F -e "$2" <<< "$1" || fail "$(printf 'expected the word %s in:\n%s' "$2" "$1")"
 }
 
 # Fails unless a line of the text $1 starts with $2.
@@ -120,17 +105,6 @@ assert_line_starts() {
 
 assert_one_error() {
   assert_eq 1 "$(grep -c '^ERROR:' <<< "$stderr")"
-}
-
-# Fails unless $1 is a symlink whose relative target names the regular file $2 itself.
-assert_link_to() {
-  local target
-  [ -L "$1" ] || fail "$1 is not a symlink"
-  target=$(readlink "$1")
-  case $target in /*) fail "$1 links to the absolute path $target" ;; esac
-  [ -f "$2" ] && [ ! -L "$2" ] || fail "$2 is not a regular file"
-  assert_eq "$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")" \
-    "$(cd "$(dirname "$1")/$(dirname "$target")" && pwd -P)/$(basename "$target")"
 }
 
 # Prints the refs, the worktrees, and a listing of REVIEWS.
@@ -184,6 +158,23 @@ test_target_labels_and_the_number_after_a_complete_run() {
   start_run Feature/X_2 --work-dir "$W"
   assert_eq "$(printf '%s\n' run-01-feature-x run-02-feature-x run-03-feature-x-2)" \
     "$(ls "$W/reviews" | grep '^run-')"
+}
+
+test_the_number_ignores_files_named_like_run_folders() {
+  new_repo
+  mkdir -p "$W/reviews"
+  : > "$W/reviews/run-2026-12-09.md"
+  start_run feature/x --work-dir "$W"
+  assert_eq "$W/reviews/run-01-feature-x" "$RUN"
+}
+
+test_a_branch_that_shares_its_name_with_a_tag_keeps_its_name() {
+  new_repo
+  git branch v1 "$TARGET"
+  git tag v1 "$TARGET"
+  git checkout -q v1
+  start_run --work-dir "$W"
+  assert_eq "$W/reviews/run-01-v1" "$RUN"
 }
 
 # T36
@@ -356,7 +347,37 @@ test_resume_stops_when_the_worktree_is_gone_or_moved() {
   try_start feature/x --work-dir "$W"
   assert_status 1
   assert_stopped
-  assert_contains "$(key REASON)" worktree
+  assert_contains "$(key REASON)" "$TREE is missing"
+  eval "$(key NEXT | sed -e 's/^Restore the worktree with //' -e 's/\. Then run .*//')"
+  start_run feature/x --work-dir "$W"
+  assert_eq yes "$RESUMED"
+  rm -rf "$TREE"
+  try_start feature/x --work-dir "$W"
+  assert_status 1
+  assert_stopped
+  eval "$(key NEXT | sed -e 's/^Restore the worktree with //' -e 's/\. Then run .*//')"
+  start_run feature/x --work-dir "$W"
+  assert_eq yes "$RESUMED"
+}
+
+test_resume_refuses_a_folder_that_moved_but_accepts_a_symlink_to_it() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  next_step
+  advance
+  ln -s "$W" "$PROJ/scratch/link"
+  start_run feature/x --work-dir "$PROJ/scratch/link"
+  assert_eq yes "$RESUMED"
+  rm "$PROJ/scratch/link"
+  mv "$W" "$PROJ/scratch/fx"
+  LOG=$PROJ/scratch/fx/reviews/run-01-feature-x/run.md
+  save_log
+  try_start feature/x --work-dir "$PROJ/scratch/fx"
+  assert_status 1
+  assert_contains "$stdout" "$W"
+  assert_contains "$stdout" "$PROJ/scratch/fx/reviews"
+  grep -q -i delete <<< "$stdout" || fail "the message offers no way to delete the run folder: $stdout"
+  assert_log_unchanged
 }
 
 # T43
@@ -378,6 +399,17 @@ test_reviews_folder_inside_the_tree_must_be_ignored() {
   start_run feature/x --folder "$PROJ"
 }
 
+# A value edited in the run log must pass the same prompt-safe check as `start`.
+test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  sed -i 's|`--work-dir [^`]*`|`--work-dir /tmp/a b;$(id)`|' "$LOG"
+  run_py next "$LOG"
+  assert_status 2
+  assert_one_error
+  assert_eq '' "$stdout"
+}
+
 # T44
 test_reviews_folder_inside_a_linked_worktree_is_refused_and_reviews_outlive_the_worktree() {
   local file
@@ -397,6 +429,25 @@ test_reviews_folder_inside_a_linked_worktree_is_refused_and_reviews_outlive_the_
     "$REVIEWS/01-feature-x-r1/validation.md"; do
     [ -f "$file" ] || fail "$file is missing"
   done
+}
+
+# A HEAD-relative target or base names the caller's worktree, not the main tree.
+test_head_names_resolve_in_the_callers_linked_worktree() {
+  new_repo
+  git worktree add -q "$SANDBOX/side" feature/x
+  cd "$SANDBOX/side"
+  run_py start HEAD main --work-dir "$W"
+  assert_status 0
+  OUT=$stdout
+  LOG=$(key RUN_LOG)
+  assert_contains "$(header Target)" "$TARGET"
+  assert_contains "$(header Base)" "\`main\`, merge-base \`$MAIN\`"
+  mkdir "$PROJ/scratch/b"
+  run_py start feature/x HEAD --work-dir "$PROJ/scratch/b"
+  assert_status 0
+  OUT=$stdout
+  LOG=$(key RUN_LOG)
+  assert_contains "$(header Base)" "\`HEAD\`, merge-base \`$TARGET\`"
 }
 
 # T45
@@ -542,8 +593,7 @@ test_run_review_flow_links_the_shared_files() {
   done
   assert_link_to "$dir/scripts/triage.py" "$REPO/skills/validate-review/scripts/triage.py"
   assert_link_to "$dir/TRIAGE.md" "$REPO/shared-scripts/TRIAGE.md"
-  [ -f "$dir/scripts/run.py" ] && [ ! -L "$dir/scripts/run.py" ] ||
-    fail "skills/run-review-flow/scripts/run.py is not a regular file"
+  [ -f "$RUN_PY" ] && [ ! -L "$RUN_PY" ] || fail "$RUN_PY is not a regular file"
 }
 
 # T51
@@ -581,6 +631,29 @@ test_usage_errors_and_unsafe_names() {
   try_start feature/x --work-dir "$PROJ/scratch/a b"
   assert_status 1
   assert_contains "$stdout" "$PROJ/scratch/a b"
+  try_start feature/x --work-dir "$PROJ/scratch/nl
+"
+  assert_status 1
   assert_eq '' "$(find "$SANDBOX" -type d -name 'run-*')"
   assert_eq 1 "$(worktree_count)"
+}
+
+# A work folder that is a regular file fails with one ERROR line, not a traceback.
+test_unusable_work_folder_fails_with_one_error() {
+  new_repo
+  printf 'x\n' > "$SANDBOX/file"
+  try_start feature/x --work-dir "$SANDBOX/file"
+  assert_status 2
+  assert_one_error
+  assert_contains "$(grep '^ERROR:' <<< "$stderr")" "$SANDBOX/file"
+  case $stderr in *Traceback*) fail "stderr holds a traceback" ;; esac
+  assert_eq 1 "$(worktree_count)"
+}
+
+# Git's own error text reaches the user when git refuses the repository.
+test_git_error_is_reported() {
+  new_repo
+  GIT_TEST_ASSUME_DIFFERENT_OWNER=1 try_start feature/x --work-dir "$W"
+  assert_status 1
+  assert_contains "$stdout$stderr" "dubious ownership"
 }
