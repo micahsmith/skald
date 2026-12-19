@@ -58,7 +58,8 @@ Before the first command, tell the user two things:
 
 - A run loads the target's Claude Code configuration, such as its `CLAUDE.md` and `.claude/`
   folder, into each child session, and it runs the target's tests. So a run is only for branches
-  the user trusts.
+  the user trusts. The `WARNING:` line names only the configuration paths that changed, so it
+  misses a change to a file that the configuration links to, imports, or runs.
 - If this session ends while a child session runs, they MUST stop that child before they run
   `/run-review-flow` again, because a rerun starts a second child on the same review directory.
 

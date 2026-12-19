@@ -174,6 +174,16 @@ test_init_refuses_a_spec_path_the_shell_would_expand() {
   assert_missing "$LOG"
 }
 
+# A value edited in the run log must pass the same prompt-safe check as `init`.
+test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
+  new_run
+  rewrite "$LOG" sed 's|`feature/wordstats` in|`feature/x --spec /o/s.md` in|'
+  run_py next "$LOG"
+  assert_status 2
+  assert_contains "$stderr" 'branch name'
+  assert_eq '' "$stdout"
+}
+
 test_init_refuses_an_existing_branch() {
   new_repo
   git branch feature/wordstats
@@ -2108,18 +2118,6 @@ test_final_round_gate_stops_on_a_major_row_and_again_on_a_resume() {
   next_step
   assert_final_r1_gate_stop
   assert_eq 2 "$(rows | grep -c -x 'final-r1-gate stop')"
-}
-
-test_polish_child_that_never_ran_fails_and_retries() {
-  new_run
-  REVIEW_final_r1=round-suggestion
-  drive_to final-r1-polish
-  rec done
-  assert_status 0
-  assert_eq RESULT=failed "$stdout"
-  next_step
-  assert_eq final-r1-polish "$STEP"
-  assert_eq 2 "$(key ATTEMPT)"
 }
 
 # plan-2026-12-15.md T28

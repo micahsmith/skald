@@ -308,7 +308,7 @@ def target_label(repository, name, ref, commit):
 
 def check_safe(what, value):
     if not flow.SAFE_PROMPT_TEXT.match(value):
-        raise Refused(flow.unsafe_text(what, value) + ", or choose another")
+        raise Refused(flow.unsafe_text_message(what, value, remedy="Rename it, or choose another"))
 
 
 def inside(path, folder):
@@ -541,7 +541,7 @@ def check_new(cwd, repository, name, ref, base, trees, reviews, *, given, fix):
 
 def warn_on_config(repository, merge_base, commit):
     """Warns when the diff from merge_base to commit touches files that Claude Code loads from the
-    working folder."""
+    working folder. Warns instead that the check could not run when git diff fails."""
     diff = git(repository, "diff", "--name-only", "-z", merge_base, commit)
     if diff.returncode != 0:
         sys.stderr.write("WARNING: the configuration check could not run, because git diff failed: "
@@ -549,8 +549,8 @@ def warn_on_config(repository, merge_base, commit):
                          "Claude Code configuration without a trust check\n")
         return
     touched = [path for path in diff.stdout.split("\0") if path and (
-        ".claude" in path.lower().split("/")
-        or path.rsplit("/", 1)[-1].lower() in ("claude.md", "claude.local.md", ".mcp.json"))]
+        ".claude" in path.casefold().split("/")
+        or path.rsplit("/", 1)[-1].casefold() in ("claude.md", "claude.local.md", ".mcp.json"))]
     if touched:
         sys.stderr.write("WARNING: the target changes Claude Code configuration files, "
                          f"{', '.join(f'`{path}`' for path in touched)}. Child sessions load "

@@ -296,11 +296,19 @@ code_lines() {
   (cd "$REPO" && grep -n -E -e "$1" tests/*.sh) | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true
 }
 
-# plan-2026-12-15.md T15: the pattern and the sample statements are built from pieces, so that this test does not match
-# itself.
+# plan-2026-12-15.md T15: the pattern and the sample statements are built from pieces, so that this
+# test does not match itself.
 test_no_test_imports_a_run_script_or_the_shared_module() {
   local statement='(^|[^[:alnum:]_])(import|from)[[:space:]]+([[:alnum:]_.]+[[:space:]]*,[[:space:]]*)*' module='(run|flow)([^[:alnum:]_]|$)'
   local pattern=$statement$module
   assert_eq 3 "$(printf '%s\n' "imp""ort run" "x; fr""om flow import Run" "imp""ort sys, run" | grep -c -E -e "$pattern")"
+  assert_eq '' "$(code_lines "$pattern")"
+}
+
+# BSD sed reads the script of `sed -i` as the backup suffix. The pattern is built from pieces, so that this test does not
+# match itself.
+test_no_test_edits_a_file_with_sed_dash_i() {
+  local pattern='(^|[^[:alnum:]_])se''d[[:space:]]+(-[[:alnum:]]+[[:space:]]+)*-i'
+  assert_eq 2 "$(printf '%s\n' "se""d -i s/a/b/ f" "x; se""d -n -i s/a/b/ f" "rewrite f se""d s/a/b/" | grep -c -E -e "$pattern")"
   assert_eq '' "$(code_lines "$pattern")"
 }

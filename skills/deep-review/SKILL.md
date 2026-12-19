@@ -29,8 +29,8 @@ script as the same flag:
 - `--spec <file>` and `--plan <file>`: the spec and the plan of the change. Pass `--spec none` when
   the change has no spec, so that the script does not look for one.
 - `--base <dir>`: the folder that holds the reviews folder, when there is no work directory.
-  `--base` always names a folder, never a branch, so give `BASE` only as the second reference or in
-  plain language.
+  `--base` always names a folder, never a branch. Pass the base branch to the prep script only as
+  the positional `BASE`.
 - `--label <label>`: the name of the review directory after its number.
 - `--min-sev <severity>`: the floor, which is `Blocking`, `Major`, `Suggestion`, or `Style`. The
   review reports only the issues at or above the floor.

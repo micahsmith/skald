@@ -19,7 +19,8 @@ HEADER_LINE = re.compile(r"^- \*\*([A-Za-z ]+):\*\* (.*)$")
 STEP_HEAD = "| Step | Attempt | Result | Commit | Detail |"
 HASH_HEAD = "| Entry | Hash |"
 BATCH_HEADING = "## Final Batch"
-SKILLS = ("deep-review", "validate-review", "fix-review")
+SkillNames = collections.namedtuple("SkillNames", ("review", "validate", "fix"))
+SKILLS = SkillNames(review="deep-review", validate="validate-review", fix="fix-review")
 FINAL_ROUNDS = 3
 ATTEMPTS = 2
 # Severities rank Blocking, Major, Suggestion, Style. SEVERITIES in
@@ -47,11 +48,22 @@ SHOWN_AS_VERDICT = ("open", "rejected", "unclear")
 # The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
 # a fixed row.
 NEEDS_USER = ("unclear", "blocked", "awaiting-decision")
-# The characters that reach a child step's prompt without shell expansion or splitting.
-SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+\Z")
-# The description of SAFE_PROMPT_TEXT that a refusal message shows.
-SAFE_PROMPT_RULE = ("a character outside letters, digits, and . / _ @ + -. The shell would expand "
-                    "or split it in the child step's prompt")
+# The punctuation that reaches a child step's prompt without shell expansion or splitting, beside
+# letters and digits.
+SAFE_PUNCTUATION = "./_@+-"
+SAFE_PROMPT_TEXT = re.compile(r"^[\w" + re.escape(SAFE_PUNCTUATION) + r"]+\Z")
+# A prompt word may also carry a plugin prefix, as in code-skillset:deep-review. A colon is literal
+# inside the double-quoted PROMPT of a child row.
+SAFE_PROMPT_WORD = re.compile(r"^[\w" + re.escape(SAFE_PUNCTUATION + ":") + r"]+\Z")
+
+
+def prompt_rule(punctuation):
+    """Returns the description of the characters that a refusal message shows."""
+    return (f"a character outside letters, digits, and {' '.join(punctuation)}. The shell would "
+            "expand or split it in the child step's prompt")
+
+
+SAFE_PROMPT_RULE = prompt_rule(SAFE_PUNCTUATION)
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
 RERUN = ("red", "deviation")
@@ -168,9 +180,10 @@ def resume_stop(reason, detail, what_next):
     return Stop("resume", "resume: " + reason, detail, what_next, "resume")
 
 
-def unsafe_text(what, value):
-    """Returns the message that refuses a value that SAFE_PROMPT_TEXT rejects."""
-    return f"the {what} {value} holds {SAFE_PROMPT_RULE}. Rename it"
+def unsafe_text_message(what, value, punctuation=SAFE_PUNCTUATION, remedy="Rename it"):
+    """Returns the message that refuses a value that SAFE_PROMPT_TEXT rejects. A caller that
+    checks a wider pattern passes that pattern's punctuation."""
+    return f"the {what} {value} holds {prompt_rule(punctuation)}. {remedy}"
 
 
 def reviews_folder(folder):
@@ -429,15 +442,14 @@ def git_or_fail(folder, *args):
     return done.stdout.strip()
 
 
-SkillNames = collections.namedtuple("SkillNames", ("review", "validate", "fix"))
-
-
 def skill_names(values):
     """Returns the first value that names each skill of SKILLS, with or without a prefix, or None
     for a skill that no value names."""
-    return SkillNames(*[next((value for value in values
-                             if value == skill or value.endswith(":" + skill)), None)
-                       for skill in SKILLS])
+    def first(skill):
+        return next((value for value in values if value == skill or value.endswith(":" + skill)),
+                    None)
+
+    return SkillNames._make(first(skill) for skill in SKILLS)
 
 
 def loop(run, labels, check_label, base):
@@ -493,24 +505,21 @@ def polish(run, label):
     folder = review_folder(run, label)
     return (yield from fix_pass(run, label, folder, prefix=prefix, child_ident=prefix,
                                 commit_ident=prefix + "-commit",
-                                message=label + ": polish fixes",
-                                finished=lambda line: fixes_finished(line)
-                                and not re.search(r"\bvalidated\b", line)))
+                                message=label + ": polish fixes"))
 
 
-def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None,
-             finished=None):
+def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None):
     """Yields the fix child of the review directory folder of label, its review tests, its commit,
     and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
     user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
-    floor, a severity or None. The fix child passes its check when finished accepts the Statuses:
-    line of triage.py summary, and None means fixes_finished. A passing gate records the validated
-    issues of the directory in a VALIDATED line and whether fixes.md has a fixed Major row in a
-    FIXED_MAJOR line. Only the round gates of loop read those lines. Returns the rows of the commit
-    and the user commit that made a commit, in order."""
+    floor, a severity or None. With no floor, the fix child also fails its check while the
+    Statuses: line of triage.py summary counts a validated issue. A passing gate records the
+    validated issues of the directory in a VALIDATED line and whether fixes.md has a fixed Major
+    row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that made a
+    commit, in order."""
     option = f" --min-sev {floor}" if floor else ""
     prompt = f"/{run.skill_names.fix} --auto{option} {folder}"
-    accept = finished or fixes_finished
+    accept = fixes_finished if floor else fixes_complete
     yield child_step(run, child_ident, prompt,
                      lambda: [] if accept(summary_line(folder, "Statuses: ")) else None)
     commands = [] if run.passed(prefix + "-tests") else review_tests(folder)
@@ -545,8 +554,8 @@ def commit_step(ident, message):
 
 def child_step(run, ident, prompt, verify):
     for word in prompt.split(" "):
-        if not SAFE_PROMPT_TEXT.match(word.replace(":", "")):
-            fail(unsafe_text("child prompt word", word))
+        if not SAFE_PROMPT_WORD.match(word):
+            fail(unsafe_text_message("child prompt word", word, SAFE_PUNCTUATION + ":"))
     return Step(ident, "child", [
         ("PROMPT", prompt), ("LOG", log_file(run, ident + ".json"))], verify=verify)
 
@@ -612,6 +621,11 @@ def fixes_finished(statuses):
     return statuses is not None and not re.search(r"\b(queued|in-progress)\b", statuses)
 
 
+def fixes_complete(statuses):
+    """Tells whether a Statuses: line passes fixes_finished and counts no validated row."""
+    return fixes_finished(statuses) and not re.search(r"\bvalidated\b", statuses)
+
+
 def needs_you(lines):
     """Returns the cells of each line under "Needs you:" in the lines of triage.py summary."""
     if "Needs you:" not in lines:
@@ -664,9 +678,9 @@ def gate(run, step, prefix, folder):
     """Returns the Stop of a gate that finds a Blocking or Major row under "Needs you", or a queued
     or in-progress row, or a failing summary. Returns None when the gate passes, after it sets the
     step's detail to the number of validated issues that triage.py summary counts and to whether
-    fixes.md has a fixed Major row. Only loop reads these values, from the round gate row, and it
-    reads the second value from the row because the polish pass changes fixes.md later. Polish
-    gates and tier gates set the same lines, which nothing reads."""
+    fixes.md has a fixed Major row. Both values are read from the round gate row: loop reads
+    FIXED_MAJOR and polish reads VALIDATED. They come from the row because the polish pass changes
+    fixes.md later. Polish gates and tier gates set the same lines, which nothing reads."""
     result = summary(folder)
     causes = []
     statuses = ""
@@ -1017,6 +1031,10 @@ def command_next(run_class, log_path):
         return 0
     if len(run.log.rows) > count:
         run.log.write()
+    if found.kind == "child":
+        for word in dict(found.keys)["PROMPT"].split(" "):
+            if not SAFE_PROMPT_TEXT.match(word.replace(":", "")):
+                fail(unsafe_text_message("child prompt word", word))
     keys = [("STEP", found.ident), ("KIND", found.kind), ("ATTEMPT", str(found.attempt)),
             ("WORK_DIR", run.work_dir), ("WORKTREE", run.tree), ("SPEC", run.spec or "none"),
             ("SUBSET", run.subset)] + found.keys
@@ -1063,6 +1081,12 @@ def check_record(run, step_id, result, detail):
     missing = missing_lines(run, found.kind, result, detail)
     if missing:
         raise Refused(f"the details lack {', '.join(missing)}")
+    if found.kind == "probe" and result == "ok":
+        names = skill_names([value for key, value in detail_pairs(detail) if key == "SKILL"])
+        for name in names:
+            if not SAFE_PROMPT_WORD.match(name):
+                raise Refused(f"the skill name {name} holds characters that a prompt cannot "
+                              "carry. Disable the plugin that provides this skill")
     return found
 
 

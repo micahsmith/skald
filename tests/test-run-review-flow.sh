@@ -442,18 +442,26 @@ test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
   assert_eq '' "$stdout"
 }
 
-# A skill name from the probe reaches every child prompt, so it must pass the prompt-safe check.
-test_unsafe_skill_name_from_the_probe_is_refused_in_the_child_prompt() {
+# A skill name from the probe reaches every child prompt, so record refuses an unsafe name and the
+# probe can run again.
+test_unsafe_skill_name_from_the_probe_is_refused_by_record() {
+  local name
   new_repo
   start_run feature/x --work-dir "$W"
   next_step
   assert_eq probe "$STEP"
-  rec ok 'SKILL: p";touch${IFS}/tmp/pwned;":deep-review' 'SKILL: code-skillset:validate-review' \
-    'SKILL: code-skillset:fix-review'
+  for name in 'p";touch${IFS}/tmp/pwned;":deep-review' 'a(b:deep-review' \
+    'code-skillset:fix-review --auto x:deep-review'; do
+    rec ok "SKILL: $name" 'SKILL: code-skillset:validate-review' 'SKILL: code-skillset:fix-review'
+    assert_status 1
+    assert_contains "$stdout" 'Disable the plugin'
+  done
   run_py next "$LOG"
-  assert_status 2
-  assert_one_error
-  assert_eq '' "$stdout"
+  assert_status 0
+  assert_eq probe "$(key STEP)"
+  rec ok 'SKILL: code-skillset:deep-review' 'SKILL: code-skillset:validate-review' \
+    'SKILL: code-skillset:fix-review'
+  assert_status 0
 }
 
 test_deleted_worktree_of_the_target_branch_is_refused_with_the_prune_remedy() {
@@ -576,7 +584,7 @@ test_record_refuses_while_stopped_and_names_this_flows_resume_command() {
   rec ok
   assert_status 1
   assert_contains "$stdout" '/run-review-flow feature/x'
-  if [[ "$stdout" == *"Run resume"* ]]; then fail "the refusal names a resume command: $stdout"; fi
+  case $stdout in *"Run resume"*) fail "the refusal names run.py resume, which run-review-flow lacks: $stdout" ;; esac
 }
 
 # plan-2026-12-15.md T47
@@ -770,6 +778,7 @@ test_config_files_on_the_target_warn() {
   ln -s cfg .claude
   printf 'h\n' > sub/.Claude/settings.json
   printf 'c\n' > Claude.md
+  printf 'c\n' > sub/.mcp.jſon
   git add -A
   git commit -q -m 'Add symlink and case variants'
   git checkout -q main
@@ -779,6 +788,7 @@ test_config_files_on_the_target_warn() {
   assert_contains "$warning" '`.claude`'
   assert_contains "$warning" 'sub/.Claude/settings.json'
   assert_contains "$warning" 'Claude.md'
+  assert_contains "$warning" 'sub/.mcp.jſon'
 }
 
 test_a_failed_config_check_warns() {
@@ -1115,7 +1125,7 @@ fix_through_triage() {
       dir=$(key PROMPT)
       dir=${dir##* }
       triage=$REPO/skills/validate-review/scripts/triage.py
-      sed -i "s/0000000/$TARGET/g" "$dir/report.md"
+      rewrite "$dir/report.md" sed "s/0000000/$TARGET/g"
       (cd "$TREE" && python3 "$triage" fix "$dir" --auto --min-sev Major > /dev/null)
       printf 'ID: SEC-1\nSTATUS: fixed\nFILES: wordstats/__main__.py\nTESTS: none\nNEEDS: none\nNOTE: Changed it.\n' \
         > "$dir/returns/SEC-1.txt"
@@ -1182,6 +1192,19 @@ test_gates_of_a_fix_run_stop_and_resume_in_the_runs_tree() {
   assert_line_starts "$(key REASON)" 'feature-x-r1-polish gate:'
   assert_contains "$(key REASON)" queued
   assert_contains "$(key NEXT)" "$TREE"
+}
+
+test_polish_child_that_never_ran_fails_and_retries() {
+  new_repo
+  REVIEW_feature_x_r1=round-suggestion
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-polish
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  assert_eq feature-x-r1-polish "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
 }
 
 # plan-2026-12-15.md T65
@@ -1325,7 +1348,7 @@ test_skill_states_its_contract() {
     fail "no sentence of SKILL.md tells the user to stop a running child before a rerun"
 }
 
-# Prints the bullet of a SKILL.md that starts with $1, with its continuation lines.
+# From the file $2, prints the bullet that starts with $1 and its continuation lines.
 rules_bullet() {
   awk -v p="$1" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$2"
 }
@@ -1354,7 +1377,8 @@ test_skill_files_agree_on_shared_step_kinds() {
   done
 }
 
-# plan-2026-12-15.md T71: the search patterns are built from two pieces, so that this test does not match itself.
+# plan-2026-12-15.md T71: the search patterns are built from two pieces, so that this test does not
+# match itself.
 test_docs_name_both_flows_and_no_old_name_remains() {
   local readme=$REPO/README.md slash='/imp' tick='`imp'
   awk 'index($0, "| `run-review-flow` |") == 1 { a = 1 } index($0, "| `implement-flow` |") == 1 { b = 1 }

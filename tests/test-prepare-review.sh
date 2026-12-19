@@ -396,7 +396,7 @@ test_bad_floor_creates_no_review_dir() {
 
 # Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
 # which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
-# because the run scripts must not import flow.
+# because tests must not import flow.
 test_rank_and_verdict_copies_agree() {
   local values names below floor verdicts confirmed
   values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'

@@ -80,6 +80,11 @@ class Run(flow.Run):
             fail(f"the run log {log_path} has no Branch line in the form that run.py init writes. "
                  "Restore that line.")
         self.branch, self.start = branch.groups()
+        for what, value in (("branch name", self.branch), ("plan path", self.plan_path),
+                            ("spec path", self.spec)):
+            if value and not flow.SAFE_PROMPT_TEXT.match(value):
+                fail(f"the run log {log_path} holds a {what} with {flow.SAFE_PROMPT_RULE}. "
+                     "Restore the value that run.py init wrote.")
 
     @functools.cached_property
     def plan(self):
@@ -379,7 +384,7 @@ def check_init(plan_arg, plan_path, branch):
         spec = os.path.join(work_dir, LINK.match(plan.spec_value).group(1))
     for label, value in (("branch name", branch), ("plan path", plan_path), ("spec path", spec)):
         if value and not flow.SAFE_PROMPT_TEXT.match(value):
-            raise Refused(flow.unsafe_text(label, value))
+            raise Refused(flow.unsafe_text_message(label, value))
     if git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).returncode == 0:
         raise Refused(f"the branch {branch} exists. Choose a new branch name")
     worktree = os.path.join(work_dir, "worktree")
