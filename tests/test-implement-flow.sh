@@ -87,10 +87,6 @@ write_output() {
   printf '# %s\n' "$STEP" > "$(key OUTPUT)"
 }
 
-assert_same_commit() {
-  assert_eq "$(git -C "$WT" rev-parse "$1^{commit}")" "$(git -C "$WT" rev-parse "$2^{commit}")"
-}
-
 # Prints the keys of the log's Hashes table, one per line.
 hash_keys() {
   awk '/^## / { on = ($0 == "## Hashes"); next } on && /^[|] / { print $2 }' "$LOG" |
@@ -1638,34 +1634,6 @@ test_resume_on_a_complete_run_changes_nothing() {
   assert_eq STEP=done "$stdout"
   snapshot > "$SANDBOX/after"
   cmp -s "$SANDBOX/before" "$SANDBOX/after" || fail "$(diff "$SANDBOX/before" "$SANDBOX/after")"
-}
-
-collect_steps_and_prompts() {
-  collect_steps
-  collect_prompts
-}
-
-# Prints the base commit of the PROMPT that collect_prompts saved for step $1.
-base_of() {
-  prompt_of "$1" | awk '{ print $3 }'
-}
-
-# Fails when the steps that collect_steps saved hold step $1.
-assert_no_step() {
-  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
-    fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
-  fi
-}
-
-# Prints the step that collect_steps saved after step $1.
-step_after() {
-  awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
-}
-
-# Prints every step after step $1, one per line, from the steps file $2, by default the steps that
-# collect_steps saved.
-steps_after() {
-  awk -v step="$1" 'on { print $1 } $1 == step { on = 1 }' "${2:-$SANDBOX/steps}"
 }
 
 # Fails when a step that collect_steps saved holds -polish.

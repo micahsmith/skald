@@ -95,7 +95,6 @@ git checkout -q main
 git init -q --bare "$root/origin.git"
 git remote add origin "$root/origin.git"
 git push -q origin main seeded
-git fetch -q origin
 
 printf 'REPOSITORY=%s\n' "$repo"
 printf 'MAJOR=textkit/lines.py number_lines\n'

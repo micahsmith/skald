@@ -72,18 +72,19 @@ class Run(flow.Run):
             fail(f"the run log {log_path} is not in a run folder named run-<NN>-<target label>. "
                  "Pass the RUN_LOG path that run.py start printed.")
         self.label = folder.group(2)
-        self.tree = os.path.join(self.log_dir, "worktree")
-        self.in_place = False
-        checked = [("target name", self.target), ("base name", self.base),
-                   ("folder path", self.work_dir), ("label", self.label)]
+        place = None
         if self.mode == "review":
             header_match(self.log, "Tree", DETACHED_LINE)
-        elif IN_PLACE_LINE.match(self.log.header.get("Tree", "")):
-            self.tree = header_match(self.log, "Tree", IN_PLACE_LINE)[0]
-            self.in_place = True
-            checked.append(("tree path", self.tree))
         else:
-            header_match(self.log, "Tree", ON_BRANCH_LINE)
+            place = IN_PLACE_LINE.match(self.log.header.get("Tree", ""))
+            if not place:
+                header_match(self.log, "Tree", ON_BRANCH_LINE)
+        self.in_place = bool(place)
+        self.tree = place.group(1) if place else os.path.join(self.log_dir, "worktree")
+        checked = [("target name", self.target), ("base name", self.base),
+                   ("folder path", self.work_dir), ("label", self.label)]
+        if place:
+            checked.append(("tree path", self.tree))
         for what, value in checked:
             if not flow.SAFE_PROMPT_TEXT.match(value):
                 fail(f"the run log {log_path} holds a {what} with a character outside letters, "
@@ -96,12 +97,15 @@ class Run(flow.Run):
     @functools.cached_property
     def spec(self):
         """Returns the absolute path of the spec that the report of the first recorded review
-        names in its header, or None."""
+        names in its header, or None. Review-only mode has no step that reads it."""
+        if self.mode == "review":
+            return None
         reviews = flow.recorded_reviews(self)
         if not reviews:
             return None
         # prepare-review.sh writes the Spec path relative to the physical path of the review
-        # directory.
+        # directory. test_header_is_read_by_run_review_flow in tests/test-prepare-review.sh keeps
+        # SPEC_LINE in step with that header.
         folder = os.path.realpath(os.path.join(self.log_dir, reviews[0]))
         for line in flow.review_lines(folder, "report.md"):
             if line.startswith("## "):
@@ -166,11 +170,10 @@ class Run(flow.Run):
         rounds = [table for table in tables if table[0] != check]
         lines += ["", "### Issues That Need You", ""] + flow.issues_section(rounds)
         if fix:
+            checked = next((table[1] for table in tables if table[0] == check), None)
             lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
-                self, self.check_label, f"on `{self.target}`")
-            suite = [row for row in self.log.rows if row.step in WHOLE_SUITE][-1]
-            outcome = "ok" if self.passed(suite.step) else suite.result
-            lines += ["", "### Last Whole-Suite Run", "", f"{suite.step}: {outcome}"]
+                self, self.check_label, f"on `{self.target}`", checked)
+            lines += flow.last_suite_section(self, WHOLE_SUITE)
         lines += ["", "### Worktree", "", self.worktree_result]
         if fix:
             lines += ["", "Nothing was pushed or merged."]
@@ -250,8 +253,8 @@ def reviews_folder(folder):
 
 
 def worktrees(cwd):
-    """Returns a (path, branch ref or None) pair for each tree of git worktree list, the main tree
-    first. Raises Refused outside a git repository."""
+    """Returns a (path, branch ref or None, prunable) triple for each tree of git worktree list,
+    the main tree first. A prunable tree is one whose folder is gone. Raises Refused outside a git repository."""
     listed = git(cwd, "worktree", "list", "--porcelain")
     if listed.returncode != 0:
         raise Refused(f"git cannot list the worktrees of {cwd}: {' '.join(listed.stderr.split())}. "
@@ -259,10 +262,12 @@ def worktrees(cwd):
     trees = []
     for line in listed.stdout.split("\n"):
         if line.startswith("worktree "):
-            trees.append([line[len("worktree "):], None])
+            trees.append([line[len("worktree "):], None, False])
         elif line.startswith("branch ") and trees:
             trees[-1][1] = line[len("branch "):]
-    return [tuple(tree) for tree in trees]
+        elif line.startswith("prunable") and trees:
+            trees[-1][2] = True
+    return trees
 
 
 def branch_ref(repository, name):
@@ -322,7 +327,7 @@ def check_reviews_folder(reviews, trees):
     """Raises Refused when the reviews folder is inside a linked worktree, or inside the
     main tree, where git does not ignore it. trees comes from worktrees."""
     real_reviews = os.path.realpath(reviews)
-    for tree, _ in trees[1:]:
+    for tree, _, _ in trees[1:]:
         if inside(real_reviews, os.path.realpath(tree)):
             raise Refused(f"the reviews folder {reviews} is inside the linked worktree {tree}, so "
                           "removing that worktree would remove the reviews. Pass --work-dir with a "
@@ -392,8 +397,8 @@ def check_tree(run):
     """Returns the Stop of the first check that fails, else None. The checks: the tree is a git
     tree; in review mode its HEAD is the target commit, and in fix mode it is on the target branch;
     and its HEAD descends from the last recorded commit."""
-    tree = "tree" if run.in_place else "worktree"
-    parsed = git(run.tree, "rev-parse", "--show-toplevel", "HEAD")
+    noun = "tree" if run.in_place else "worktree"
+    parsed = git(run.tree, "rev-parse", "--show-toplevel", "HEAD", "--symbolic-full-name", "HEAD")
     lines = parsed.stdout.split("\n") if parsed.returncode == 0 else []
     found = os.path.realpath(lines[0]) if len(lines) >= 2 else None
     if found != os.path.realpath(run.tree):
@@ -405,18 +410,17 @@ def check_tree(run):
         else:
             restore = (f"Restore the worktree with git -C {run.repository} worktree add -f "
                        f"--detach {run.tree} {run.start}")
-        return resume_stop(f"the {tree} {run.tree} is missing, or is not a git {tree}", run.tree,
+        return resume_stop(f"the {noun} {run.tree} is missing, or is not a git {noun}", run.tree,
                            restore)
     head = lines[1].strip()
     if run.mode == "review" and head != run.start:
         return resume_stop(f"the worktree's HEAD is {head}, not the target commit {run.start}",
                            run.tree, f"In {run.tree}, run git checkout --detach {run.start}")
     if run.mode == "fix":
-        branch = git(run.tree, "symbolic-ref", "--quiet", "HEAD")
-        ref = branch.stdout.strip() if branch.returncode == 0 else ""
+        ref = lines[2].strip() if len(lines) >= 3 and lines[2].strip() != "HEAD" else ""
         if ref != "refs/heads/" + run.target:
-            on = "the branch " + ref.removeprefix("refs/heads/") if ref else "no branch"
-            return resume_stop(f"the {tree} {run.tree} is on {on}, not on the target branch "
+            on = ("the branch " + ref.removeprefix("refs/heads/")) if ref else "no branch"
+            return resume_stop(f"the {noun} {run.tree} is on {on}, not on the target branch "
                                f"{run.target}", run.tree,
                                f"In {run.tree}, check out the branch {run.target}")
     last = run.last_commit()
@@ -426,7 +430,7 @@ def check_tree(run):
         if run.mode == "fix":
             what_next = (f"In {run.tree}, reset the branch {run.target} to {last} or to a commit "
                          "after it")
-        return resume_stop(f"the {tree}'s HEAD does not descend from {last}, the last commit of "
+        return resume_stop(f"the {noun}'s HEAD does not descend from {last}, the last commit of "
                            "the run", run.tree, what_next)
     return None
 
@@ -485,15 +489,22 @@ def fix_tree(cwd, name, ref, trees):
     """Returns the tree of a new fix run: the current tree when it holds the branch ref, or None
     for a new worktree when no tree holds it. Raises Refused when another tree holds the branch,
     or when the current tree holds it and has a change that git does not ignore."""
-    holder = next((path for path, branch in trees if branch == ref), None)
-    if holder is None:
+    held = next(((path, prunable) for path, branch, prunable in trees if branch == ref), None)
+    if held is None:
         return None
+    holder, prunable = held
+    if prunable:
+        raise Refused(f"the target branch {name} is still registered to the tree {holder}, which "
+                      f"no longer exists. Run git -C {trees[0][0]} worktree prune, then start again")
     top = git(cwd, "rev-parse", "--show-toplevel")
-    if top.returncode != 0 or os.path.realpath(top.stdout.strip()) != os.path.realpath(holder):
+    if top.returncode != 0:
+        raise Refused(f"git cannot find the tree of {cwd}: {' '.join(top.stderr.split())}. Run "
+                      "start in the tree that holds the target branch")
+    if os.path.realpath(top.stdout.strip()) != os.path.realpath(holder):
         raise Refused(f"the target branch {name} is checked out in another tree, {holder}. Run "
                       "start in that tree, or check out another branch there")
     check_safe("tree path", holder)
-    status = git(holder, "status", "--porcelain")
+    status = git(holder, "status", "--porcelain", "--untracked-files=normal")
     if status.returncode != 0:
         fail(f"git status failed in {holder}: {' '.join(status.stderr.split())}")
     if status.stdout.strip():
@@ -504,7 +515,7 @@ def fix_tree(cwd, name, ref, trees):
     return holder
 
 
-def check_new(cwd, repository, name, ref, base, trees, reviews, given, fix):
+def check_new(cwd, repository, name, ref, base, trees, reviews, *, given, fix):
     """Runs the checks of a new run that come before any change. Returns the target commit, the
     base name, the merge-base, and the tree of a fix run in place or None. ref is the branch ref of
     name, or None, and given is the target that start got, or None. Raises Refused when a check
@@ -536,8 +547,8 @@ def check_new(cwd, repository, name, ref, base, trees, reviews, given, fix):
         raise Refused(f"the target {name} and the base {base} share no ancestor. Name a base that "
                       "shares history with the target")
     check_reviews_folder(reviews, trees)
-    in_place = fix_tree(cwd, name, ref, trees) if fix else None
-    return commit, base, merge_base.stdout.strip(), in_place
+    in_place_tree = fix_tree(cwd, name, ref, trees) if fix else None
+    return commit, base, merge_base.stdout.strip(), in_place_tree
 
 
 def warn_on_config(repository, merge_base, commit):
@@ -562,10 +573,10 @@ def last_review_number(reviews):
     return max(numbers, default=0)
 
 
-def create(repository, name, ref, commit, base, merge_base, reviews, option, folder, fix,
-           in_place):
-    """Creates the run folder, its worktree unless in_place names the tree of a fix run, and its
-    run log. Returns the Run."""
+def create(repository, name, ref, commit, base, merge_base, reviews, option, folder, *, fix,
+           in_place_tree):
+    """Creates the run folder, its worktree unless in_place_tree names the tree of a fix run, and
+    its run log. Returns the Run."""
     label = target_label(repository, name, ref, commit)
     try:
         os.makedirs(reviews, exist_ok=True)
@@ -581,19 +592,19 @@ def create(repository, name, ref, commit, base, merge_base, reviews, option, fol
     except OSError as error:
         unusable(error, reviews)
     tree = os.path.join(run_dir, "worktree")
-    if in_place:
-        tree_line = f"in place, at `{in_place}`"
+    added = None
+    if not fix:
+        tree_line = f"`worktree/`, detached at `{commit}`"
+        added = git(repository, "worktree", "add", "--quiet", "--detach", tree, commit)
+    elif in_place_tree:
+        tree_line = f"in place, at `{in_place_tree}`"
     else:
-        if fix:
-            tree_line = f"`worktree/` on `{name}`"
-            added = git(repository, "worktree", "add", "--quiet", tree, name)
-        else:
-            tree_line = f"`worktree/`, detached at `{commit}`"
-            added = git(repository, "worktree", "add", "--quiet", "--detach", tree, commit)
-        if added.returncode != 0:
-            shutil.rmtree(run_dir, ignore_errors=True)
-            fail(f"git worktree add failed: {' '.join(added.stderr.split())}. "
-                 "Fix the cause that git names, then run start again")
+        tree_line = f"`worktree/` on `{name}`"
+        added = git(repository, "worktree", "add", "--quiet", tree, name)
+    if added is not None and added.returncode != 0:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        fail(f"git worktree add failed: {' '.join(added.stderr.split())}. "
+             "Fix the cause that git names, then run start again")
     header = {
         "Target": f"`{name}` at `{commit}`",
         "Base": f"`{base}`, merge-base `{merge_base}`",
@@ -634,11 +645,11 @@ def start(args):
         name, ref = target_name(cwd, repository, given)
         if name:
             check_safe("target name", name)
-    commit, base, merge_base, in_place = check_new(cwd, repository, name, ref, base, trees,
-                                                   reviews, given, fix)
+    commit, base, merge_base, in_place_tree = check_new(cwd, repository, name, ref, base, trees,
+                                                        reviews, given=given, fix=fix)
     warn_on_config(repository, merge_base, commit)
-    run = create(repository, name, ref, commit, base, merge_base, reviews, option, folder, fix,
-                 in_place)
+    run = create(repository, name, ref, commit, base, merge_base, reviews, option, folder,
+                 fix=fix, in_place_tree=in_place_tree)
     print_start(run, "no")
     return 0
 

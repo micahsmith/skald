@@ -136,6 +136,19 @@ test_probe_fails_without_fix_review() {
   assert_contains "$stdout" .claude/settings.local.json
 }
 
+test_probe_hint_omits_the_absent_settings_claim_when_the_file_exists() {
+  setup_scripts
+  mkdir -p "$WT/.claude"
+  : > "$WT/.claude/settings.local.json"
+  FAKE_SKILLS=code-skillset:deep-review,code-skillset:validate-review probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 1
+  assert_reason_lines
+  assert_contains "$stdout" additionalDirectories
+  case "$stdout" in
+    *"is absent from the worktree"*) fail "hint claims settings.local.json is absent" ;;
+  esac
+}
+
 test_probe_fails_without_the_reply_file() {
   setup_scripts
   FAKE_NO_REPLY=1 probe_sh "$WT" "$WD" "$PROBE_LOG"

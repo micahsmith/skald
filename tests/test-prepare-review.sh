@@ -238,6 +238,34 @@ test_header_is_read_by_triage() {
   assert_contains "$stdout" "PLAN=$W/plan-2026-12-08.md"
 }
 
+# Checks that run.py's SPEC_LINE reads the Spec line of the real header and finds the path that
+# SPEC_PATH names. The test parses run.py with ast because run.py is a script, not a module.
+test_header_is_read_by_run_review_flow() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  review_dir=$(value REVIEW_DIR)
+  pattern=$(python3 -I -B - "$REPO/skills/run-review-flow/scripts/run.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SPEC_LINE":
+        print(node.value.args[0].value)
+PY
+)
+  [ -n "$pattern" ] || fail "run.py defines no SPEC_LINE"
+  found=$(python3 -I -B - "$pattern" "$review_dir" "$(header)" <<'PY'
+import os, re, sys
+pattern, folder, header = sys.argv[1:4]
+for line in header.splitlines():
+    match = re.match(pattern, line)
+    if match:
+        print(os.path.normpath(os.path.join(os.path.realpath(folder), match.group(1))))
+PY
+)
+  assert_eq "$(value SPEC_PATH)" "$found"
+}
+
 test_header_paths_resolve_from_a_worktree() {
   setup_repo
   touch "$W/spec-2026-12-08.md"

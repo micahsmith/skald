@@ -180,9 +180,7 @@ class Run(flow.Run):
         lines += humans[:-1] or ["None."]
         listed = ": " + ", ".join(agents) if agents else "."
         lines += ["", "### Agent Tests", "", f"{len(agents)} passed{listed}"]
-        suite = [row for row in self.log.rows if row.step in WHOLE_SUITE][-1]
-        outcome = "ok" if self.passed(suite.step) else suite.result
-        lines += ["", "### Last Whole-Suite Run", "", f"{suite.step}: {outcome}"]
+        lines += flow.last_suite_section(self, WHOLE_SUITE)
         lines += ["", "Nothing was pushed or merged."]
         return "\n".join(lines) + "\n"
 

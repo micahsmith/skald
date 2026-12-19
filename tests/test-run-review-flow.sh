@@ -193,6 +193,17 @@ test_review_only_mode_uses_a_detached_worktree_and_three_steps() {
     "$(awk '{ print $1 }' "$SANDBOX/steps")"
 }
 
+test_review_only_mode_prints_no_spec() {
+  new_repo
+  printf '# Spec\n' > "$W/spec-2026-12-15.md"
+  REVIEW_feature_x_r1=spec-named
+  start_run feature/x --work-dir "$W"
+  drive_to feature-x-r1-validate
+  next_step
+  assert_eq feature-x-r1-validate "$STEP"
+  assert_eq none "$(key SPEC)"
+}
+
 # T37
 test_missing_and_unrelated_refs_create_nothing() {
   local blob tree
@@ -408,6 +419,16 @@ test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
   assert_status 2
   assert_one_error
   assert_eq '' "$stdout"
+}
+
+test_deleted_worktree_of_the_target_branch_is_refused_with_the_prune_remedy() {
+  new_repo
+  git worktree add -q "$SANDBOX/gone" feature/x
+  rm -rf "$SANDBOX/gone"
+  try_start feature/x --fix --work-dir "$W"
+  assert_status 1
+  assert_contains "$stdout" "$SANDBOX/gone"
+  assert_contains "$stdout" "git -C $PROJ worktree prune"
 }
 
 # T44
@@ -724,37 +745,6 @@ resume_stops() {
   assert_stopped
 }
 
-collect_steps_and_prompts() {
-  collect_steps
-  collect_prompts
-}
-
-# Prints the base commit of the PROMPT that collect_prompts saved for step $1.
-base_of() {
-  prompt_of "$1" | awk '{ print $3 }'
-}
-
-assert_same_commit() {
-  assert_eq "$(git -C "$PROJ" rev-parse "$1^{commit}")" "$(git -C "$PROJ" rev-parse "$2^{commit}")"
-}
-
-# Prints the step that collect_steps saved after step $1.
-step_after() {
-  awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
-}
-
-# Prints every step after step $1 that collect_steps saved, one per line.
-steps_after() {
-  awk -v step="$1" 'on { print $1 } $1 == step { on = 1 }' "$SANDBOX/steps"
-}
-
-# Fails when the steps that collect_steps saved hold step $1.
-assert_no_step() {
-  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
-    fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
-  fi
-}
-
 # Prints the steps of a fix run of feature/x whose round 1 fixes a Major and leaves a confirmed
 # Suggestion without a row, and whose round 2 fixes nothing and leaves the same.
 fix_steps() {
@@ -791,37 +781,51 @@ test_fix_mode_on_the_current_clean_tree_runs_in_place() {
 
 # T55
 test_fix_mode_refuses_a_tree_it_cannot_use_and_a_target_that_is_not_a_local_branch() {
-  local n trees
-  for n in 1 2 3 4 5 6; do
-    printf 'case %s\n' "$n" >&2
-    fresh_repo
-    case $n in
-      1)
-        git checkout -q feature/x
-        printf 'changed\n' >> README.md ;;
-      2)
-        git checkout -q feature/x
-        printf 'stray\n' > stray.txt ;;
-      3) git worktree add -q "$SANDBOX/other" feature/x ;;
-      6) git checkout -q --detach "$TARGET" ;;
-    esac
+  local trees
+  refused_fix() {
     trees=$(worktree_count)
-    case $n in
-      4) try_start "$TARGET" --fix --work-dir "$W" ;;
-      5) try_start origin/feature/x --fix --work-dir "$W" ;;
-      6) try_start --fix --work-dir "$W" ;;
-      *) try_start feature/x --fix --work-dir "$W" ;;
-    esac
+    try_start "$@" --fix --work-dir "$W"
     assert_status 1
     assert_eq '' "$(find "$SANDBOX" -type d -name 'run-*')"
     assert_eq "$trees" "$(worktree_count)"
-    case $n in
-      3) assert_contains "$stdout" "$SANDBOX/other" ;;
-      4 | 5 | 6)
-        assert_contains "$stdout" fix
-        assert_contains "$stdout" 'local branch' ;;
-    esac
-  done
+  }
+
+  fresh_repo
+  git checkout -q feature/x
+  printf 'changed\n' >> README.md
+  refused_fix feature/x
+
+  fresh_repo
+  git checkout -q feature/x
+  printf 'stray\n' > stray.txt
+  refused_fix feature/x
+
+  fresh_repo
+  git worktree add -q "$SANDBOX/other" feature/x
+  refused_fix feature/x
+  assert_contains "$stdout" "$SANDBOX/other"
+
+  fresh_repo
+  refused_fix "$TARGET"
+  assert_contains "$stdout" fix
+  assert_contains "$stdout" 'local branch'
+
+  fresh_repo
+  refused_fix origin/feature/x
+  assert_contains "$stdout" fix
+  assert_contains "$stdout" 'local branch'
+
+  fresh_repo
+  git checkout -q --detach "$TARGET"
+  refused_fix
+  assert_contains "$stdout" fix
+  assert_contains "$stdout" 'local branch'
+
+  fresh_repo
+  git checkout -q feature/x
+  git config status.showUntrackedFiles no
+  printf 'stray\n' > stray.txt
+  refused_fix feature/x
 }
 
 # T56
@@ -1066,10 +1070,7 @@ test_gates_of_a_fix_run_stop_and_resume_in_the_runs_tree() {
   advance
   next_step
   assert_stopped
-  case $(key REASON) in
-    'feature-x-r1-polish gate:'*) ;;
-    *) fail "REASON does not start with 'feature-x-r1-polish gate:': $(key REASON)" ;;
-  esac
+  assert_line_starts "$(key REASON)" 'feature-x-r1-polish gate:'
   assert_contains "$(key REASON)" queued
   assert_contains "$(key NEXT)" "$TREE"
 }
@@ -1177,17 +1178,6 @@ test_completed_fix_run_frees_the_branch_and_a_run_in_place_removes_nothing() {
   assert_line_starts "$(section Worktree | awk 'NF { print; exit }')" None:
 }
 
-# Prints each paragraph and each list item of the Markdown file $1 as one line.
-blocks() {
-  awk '
-    function flush() { if (text ~ /[^ ]/) print substr(text, 2); text = "" }
-    /^[ \t]*$/ || /^[ \t]*([-*+] |[0-9]+[.] |#|[|]|```|~~~)/ { flush() }
-    /^[ \t]*$/ { next }
-    { sub(/^[ \t]+/, ""); text = text " " $0 }
-    END { flush() }
-  ' "$1"
-}
-
 # T69
 test_triage_brief_covers_a_run_without_a_plan() {
   local brief=$REPO/shared-scripts/TRIAGE.md input
@@ -1200,7 +1190,7 @@ test_triage_brief_covers_a_run_without_a_plan() {
 
 # T70
 test_skill_states_its_contract() {
-  local skill_md=$REPO/skills/run-review-flow/SKILL.md front hint body text word kind
+  local skill_md=$REPO/skills/run-review-flow/SKILL.md front hint text word kind
   front=$(awk 'NR == 1 && $0 == "---" { on = 1; next } on && $0 == "---" { exit } on' "$skill_md")
   grep -q -x -F 'disable-model-invocation: true' <<< "$front" ||
     fail "the frontmatter lacks disable-model-invocation: true"
@@ -1208,11 +1198,6 @@ test_skill_states_its_contract() {
   for word in '[target]' '[base]' --fix --work-dir --fetch; do
     assert_contains "$hint" "$word"
   done
-  body=$(awk 'NR == 1 && $0 == "---" { front = 1; next } front { if ($0 == "---") front = 0; next } 1' \
-    "$skill_md")
-  assert_contains "$body" 'run.py next'
-  assert_contains "$body" record
-  assert_contains "$body" commit
   text=$(sentences "$skill_md")
   printf '%s\n' "$text" | grep -F 'MUST NOT' | grep -q -i order ||
     fail "no MUST NOT sentence of SKILL.md rules out choosing the order of steps"
@@ -1222,13 +1207,37 @@ test_skill_states_its_contract() {
     grep -q -E -e "^[|][[:space:]]*\`?$kind\`?[[:space:]]*[|]" "$skill_md" ||
       fail "the KIND table of SKILL.md has no row for $kind"
   done
-  assert_contains "$body" --folder
-  assert_contains "$body" scratch
-  grep -q -i root <<< "$body" || fail "SKILL.md does not name the repository root in the reviews folder order"
+  assert_contains "$text" --folder
+  assert_contains "$text" scratch
+  grep -q -i root <<< "$text" || fail "SKILL.md does not name the repository root in the reviews folder order"
   printf '%s\n' "$text" | grep -F 'MUST NOT' | grep -i -E 'in[ -]place' | grep -q -i tree ||
     fail "no MUST NOT sentence of SKILL.md keeps the user from changing the tree of a run in place"
   printf '%s\n' "$text" | grep -i child | grep -i stop | grep -q -i -E 'rerun|re-run' ||
     fail "no sentence of SKILL.md tells the user to stop a running child before a rerun"
+}
+
+# The two SKILL.md files copy these texts, and flow.RESULTS owns the results they name.
+test_skill_files_agree_on_shared_step_kinds() {
+  local run_md=$REPO/skills/run-review-flow/SKILL.md impl_md=$REPO/skills/implement-flow/SKILL.md
+  local kind pattern a b
+  for kind in run-tests child; do
+    a=$(grep -F -e "| \`$kind\` |" "$run_md")
+    b=$(grep -F -e "| \`$kind\` |" "$impl_md")
+    [[ -n $a ]] || fail "the KIND table of run-review-flow lacks a $kind row"
+    assert_eq "$a" "$b"
+  done
+  for kind in probe find-tests; do
+    a=$(grep -F -e "| \`$kind\` |" "$run_md" | awk -F' [|] ' '{ print $NF }')
+    b=$(grep -F -e "| \`$kind\` |" "$impl_md" | awk -F' [|] ' '{ print $NF }')
+    [[ -n $a ]] || fail "the KIND table of run-review-flow lacks a $kind row"
+    assert_eq "$a" "$b"
+  done
+  for pattern in 'You MUST take every step' 'Details reach `record`' 'When `run.py` exits 1 or 2'; do
+    a=$(awk -v p="$pattern" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$run_md")
+    b=$(awk -v p="$pattern" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$impl_md")
+    [[ -n $a ]] || fail "the Rules of run-review-flow lack the bullet that starts: $pattern"
+    assert_eq "$a" "$b"
+  done
 }
 
 # T71: the search patterns are built from two pieces, so that this test does not match itself.

@@ -39,16 +39,16 @@ Accept the target and the base as positional references or in plain language, su
 
 Pass `start` exactly one of these folders, the first that applies:
 
-1. `--work-dir <dir>` when the user gives it. The reviews folder is `<dir>/reviews/`.
+1. `--work-dir <dir>` when the user gives it.
 2. Otherwise, `--folder` with the first of these that exists:
-   1. a folder conventionally used for reviews, such as `reviews/`, used directly;
+   1. a folder conventionally used for reviews, such as `reviews/`;
    2. an existing scratch folder at the repository root, such as `tmp/`, `temp/`, or `scratch/`,
-      especially if git-ignored, with `reviews/` inside it;
-   3. the repository root, with `reviews/` inside it.
+      especially if git-ignored;
+   3. the repository root.
 
-The reviews folder holds the run's review directories and its run folder,
-`run-<NN>-<target-label>/`. The run folder holds the run log, the child logs, and the run's
-worktree.
+A folder named `reviews` is the reviews folder itself. Any other folder gets `reviews/` inside it.
+
+`start` refuses a reviews folder inside the repository that git does not ignore.
 
 Use `mktemp` or a system temp directory only inside a script bundled with this skill.
 
@@ -102,9 +102,9 @@ Repeat these steps until `next` prints `STEP=stopped` or `STEP=done`:
 | `child` | Start `bash scripts/child.sh <WORKTREE> <WORK_DIR> <LOG> "<PROMPT>"` as a background command, and wait for it to exit. | `done`, whatever its exit code. |
 | `commit` | Run `python3 scripts/run.py commit <RUN_LOG> <STEP>` in place of `record`. | Nothing |
 
-The triage agent's prompt holds the absolute path of its brief in this skill's folder, which the
-agent MUST read first, every line that `next` printed, and the output of your last run of the
-`TESTS` commands. If you lack that output, run the commands in `WORKTREE` first.
+The triage agent's prompt holds three things: the absolute path of its brief in this skill's folder,
+every line that `next` printed, and the output of your last run of the `TESTS` commands. The agent
+MUST read the brief first. If you lack that output, run the commands in `WORKTREE` first.
 
 ### Triage Returns
 

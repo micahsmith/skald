@@ -115,9 +115,12 @@ for denial in (results[-1].get("permission_denials") or []) if results else []:
     reasons.append("the settings denied the child the %s tool." % tool)
 
 if reasons:
-    reasons.append("Check the permissions and additionalDirectories settings that a session in the "
-                   "worktree loads. The git-ignored .claude/settings.local.json is absent from the "
-                   "worktree, so its rules do not apply there.")
+    hint = ("Check the permissions and additionalDirectories settings that a session in the "
+            "worktree loads.")
+    if not os.path.exists(os.path.join(worktree, ".claude", "settings.local.json")):
+        hint += (" The git-ignored .claude/settings.local.json is absent from the worktree, so "
+                 "its rules do not apply there.")
+    reasons.append(hint)
     for reason in reasons:
         print("REASON: " + reason)
     sys.exit(1)

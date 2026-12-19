@@ -677,17 +677,27 @@ def rows_below_major(run):
     return below[:-1] or ["None."]
 
 
-def final_check_issues(run, label, where):
+def last_suite_section(run, steps):
+    """Returns the lines of the batch's Last Whole-Suite Run section. The newest row of steps
+    always belongs to a passed step, because the batch comes only after every step passed."""
+    suite = [row for row in run.log.rows if row.step in steps][-1]
+    return ["", "### Last Whole-Suite Run", "", f"{suite.step}: ok"]
+
+
+def final_check_issues(run, label, where, rows=None):
     """Returns the lines of the batch section "Final Check Issues", after its heading: the confirmed
     and unclear issues at Major or above of the review directory of label, and the command that
-    fixes them, which ends with where."""
+    fixes them, which ends with where. rows, when given, are the validation rows of that review
+    and spare the read of its validation.md."""
     review = run.newest_ok(label + "-review").value("REVIEW")
     if not review:
         return ["None."]
     folder = review_folder(run, label)
+    if rows is None:
+        rows = review_table(folder, "validation.md")
     issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Verdict')} | "
               f"{row.get('Title')}"
-              for row in review_table(folder, "validation.md")
+              for row in rows
               if row.get("Verdict") in CONFIRMED + ("unclear",)
               and row.get("Severity") not in BELOW_MAJOR]
     if not issues:

@@ -176,8 +176,41 @@ collect_kind_keys() {
 # Fails unless collect_kind_keys saved each line of tests/fixtures/flow/keys.txt, and each line
 # starts with the 7 keys that every step prints.
 assert_kind_keys() {
-  local keys=$REPO/tests/fixtures/flow/keys.txt
-  assert_eq "$(sort "$keys")" "$(sort "$SANDBOX/kind-keys" 2> /dev/null)"
-  assert_eq '' "$(awk '$2 " " $3 " " $4 " " $5 " " $6 " " $7 " " $8 != common' \
-    common='STEP KIND ATTEMPT WORK_DIR WORKTREE SPEC SUBSET' "$SANDBOX/kind-keys")"
+  local fixture=$REPO/tests/fixtures/flow/keys.txt
+  assert_eq "$(sort "$fixture")" "$(sort "$SANDBOX/kind-keys" 2> /dev/null)"
+  assert_eq '' "$(awk -v common='STEP KIND ATTEMPT WORK_DIR WORKTREE SPEC SUBSET' \
+    '$2 " " $3 " " $4 " " $5 " " $6 " " $7 " " $8 != common' "$SANDBOX/kind-keys")"
+}
+
+collect_steps_and_prompts() {
+  collect_steps
+  collect_prompts
+}
+
+# Prints the base commit of the PROMPT that collect_prompts saved for step $1.
+base_of() {
+  prompt_of "$1" | awk '{ print $3 }'
+}
+
+# Fails unless commits $1 and $2 are the same commit in TREE.
+assert_same_commit() {
+  assert_eq "$(git -C "$TREE" rev-parse "$1^{commit}")" "$(git -C "$TREE" rev-parse "$2^{commit}")"
+}
+
+# Prints the step that collect_steps saved after step $1.
+step_after() {
+  awk -v step="$1" 'found { print $1; exit } $1 == step { found = 1 }' "$SANDBOX/steps"
+}
+
+# Prints every step after step $1, one per line, from the steps file $2, by default the steps that
+# collect_steps saved.
+steps_after() {
+  awk -v step="$1" 'on { print $1 } $1 == step { on = 1 }' "${2:-$SANDBOX/steps}"
+}
+
+# Fails when the steps that collect_steps saved hold step $1.
+assert_no_step() {
+  if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
+    fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
+  fi
 }

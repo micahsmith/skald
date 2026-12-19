@@ -59,7 +59,7 @@ The hooks add these guides to the context at the start of every session and ever
 | `fix-review` | Fix the validated issues in a review. |
 | `handoff` | Compact the conversation into a handoff file. |
 | `implement-flow` | Run a tiered plan on a new branch, with a review of each tier. |
-| `run-review-flow` | Review a branch and validate every issue. With `--fix`, also fix the issues and review the fixes. |
+| `run-review-flow` | Review a branch and validate each issue; with `--fix`, also fix the issues and review the fixes. |
 | `land-worktree` | Move a worktree's uncommitted changes onto another tree, then remove the worktree. |
 | `merge-review` | Merge findings from another review into a `deep-review` report. |
 | `validate-review` | Validate the issues in a review and record the verdicts. |
