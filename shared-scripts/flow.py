@@ -32,7 +32,6 @@ LOOP_FLOOR = "Major"
 
 
 def rank(severity):
-    # A severity outside SEVERITIES counts as Major.
     return SEVERITIES.index(severity if severity in SEVERITIES else "Major")
 
 
@@ -42,13 +41,17 @@ def rank(severity):
 VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
 CONFIRMED = ("confirmed", "confirmed-alt")
 # The verdicts that shown_status in triage.py shows as themselves. Every other verdict shows as
-# validated. test_rank_and_verdict_copies_agree compares this copy with triage.py's.
+# validated. test_rank_and_verdict_copies_agree in tests/test-prepare-review.sh compares this copy
+# with triage.py's.
 SHOWN_AS_VERDICT = ("open", "rejected", "unclear")
 # The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
 # a fixed row.
 NEEDS_USER = ("unclear", "blocked", "awaiting-decision")
 # The characters that reach a child step's prompt without shell expansion or splitting.
 SAFE_PROMPT_TEXT = re.compile(r"^[\w./@+-]+\Z")
+# The description of SAFE_PROMPT_TEXT that a refusal message shows.
+SAFE_PROMPT_RULE = ("a character outside letters, digits, and . / _ @ + -. The shell would expand "
+                    "or split it in the child step's prompt")
 # The causes of a stop after which the stopped step runs its recorded tests: red tests and
 # deviations.
 RERUN = ("red", "deviation")
@@ -161,6 +164,30 @@ class Stop:
         self.cause = cause
 
 
+def resume_stop(reason, detail, what_next):
+    return Stop("resume", "resume: " + reason, detail, what_next, "resume")
+
+
+def unsafe_text(what, value):
+    """Returns the message that refuses a value that SAFE_PROMPT_TEXT rejects."""
+    return f"the {what} {value} holds {SAFE_PROMPT_RULE}. Rename it"
+
+
+def reviews_folder(folder):
+    """Returns the reviews folder of the folder of --work-dir or --folder. The name test uses the
+    physical path, as prepare-review.sh does, so that a symlink gets the same answer from both."""
+    if os.path.basename(os.path.realpath(folder)) == "reviews":
+        return folder
+    return os.path.join(folder, "reviews")
+
+
+def highest_number(folder, pattern):
+    """Returns the highest number in group 1 of pattern among the directories of folder, or 0."""
+    numbers = [int(match.group(1)) for match in map(pattern.match, os.listdir(folder))
+               if match and os.path.isdir(os.path.join(folder, match.group(0)))]
+    return max(numbers, default=0)
+
+
 class Run:
     """A run log and the replay state of its rows. A flow subclasses it and provides these hooks:
 
@@ -211,7 +238,8 @@ class Run:
         raise NotImplementedError
 
     def resume_command(self):
-        """Returns the text after "Then run " in a stop's NEXT, without the period."""
+        """Returns the command that resumes the run, without the period. A stop's NEXT puts it after
+        "Then run ", and a refusal while stopped puts it after "Run"."""
         raise NotImplementedError
 
     def finish(self):
@@ -401,11 +429,15 @@ def git_or_fail(folder, *args):
     return done.stdout.strip()
 
 
+SkillNames = collections.namedtuple("SkillNames", ("review", "validate", "fix"))
+
+
 def skill_names(values):
     """Returns the first value that names each skill of SKILLS, with or without a prefix, or None
     for a skill that no value names."""
-    return [next((value for value in values if value == skill or value.endswith(":" + skill)), None)
-            for skill in SKILLS]
+    return SkillNames(*[next((value for value in values
+                             if value == skill or value.endswith(":" + skill)), None)
+                       for skill in SKILLS])
 
 
 def loop(run, labels, check_label, base):
@@ -461,20 +493,26 @@ def polish(run, label):
     folder = review_folder(run, label)
     return (yield from fix_pass(run, label, folder, prefix=prefix, child_ident=prefix,
                                 commit_ident=prefix + "-commit",
-                                message=label + ": polish fixes"))
+                                message=label + ": polish fixes",
+                                finished=lambda line: fixes_finished(line)
+                                and not re.search(r"\bvalidated\b", line)))
 
 
-def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None):
+def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None,
+             finished=None):
     """Yields the fix child of the review directory folder of label, its review tests, its commit,
     and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
     user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
-    floor, a severity or None. A passing gate records the validated issues of the directory in a
-    VALIDATED line and whether fixes.md has a fixed Major row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that made a
-    commit, in order."""
+    floor, a severity or None. The fix child passes its check when finished accepts the Statuses:
+    line of triage.py summary, and None means fixes_finished. A passing gate records the validated
+    issues of the directory in a VALIDATED line and whether fixes.md has a fixed Major row in a
+    FIXED_MAJOR line. Only the round gates of loop read those lines. Returns the rows of the commit
+    and the user commit that made a commit, in order."""
     option = f" --min-sev {floor}" if floor else ""
-    prompt = f"/{run.skill_names[2]} --auto{option} {folder}"
+    prompt = f"/{run.skill_names.fix} --auto{option} {folder}"
+    accept = finished or fixes_finished
     yield child_step(run, child_ident, prompt,
-                     lambda: [] if fixes_finished(summary_line(folder, "Statuses: ")) else None)
+                     lambda: [] if accept(summary_line(folder, "Statuses: ")) else None)
     commands = [] if run.passed(prefix + "-tests") else review_tests(folder)
     if commands:
         yield Step(prefix + "-tests", "run-tests", [("TESTS", command) for command in commands])
@@ -497,7 +535,7 @@ def review_step(run, label, base, floor):
 
 
 def validate_step(run, label, folder):
-    return child_step(run, label + "-validate", f"/{run.skill_names[1]} {folder}",
+    return child_step(run, label + "-validate", f"/{run.skill_names.validate} {folder}",
                       lambda: [] if summary_line(folder, "Verdicts: 0 open,") else None)
 
 
@@ -506,6 +544,9 @@ def commit_step(ident, message):
 
 
 def child_step(run, ident, prompt, verify):
+    for word in prompt.split(" "):
+        if not SAFE_PROMPT_TEXT.match(word.replace(":", "")):
+            fail(unsafe_text("child prompt word", word))
     return Step(ident, "child", [
         ("PROMPT", prompt), ("LOG", log_file(run, ident + ".json"))], verify=verify)
 
@@ -619,12 +660,13 @@ def review_tests(folder):
     return commands
 
 
-def gate(run, step, label, folder):
+def gate(run, step, prefix, folder):
     """Returns the Stop of a gate that finds a Blocking or Major row under "Needs you", or a queued
     or in-progress row, or a failing summary. Returns None when the gate passes, after it sets the
     step's detail to the number of validated issues that triage.py summary counts and to whether
-    fixes.md has a fixed Major row. The loop reads the second value from the row because the polish
-    pass changes fixes.md later."""
+    fixes.md has a fixed Major row. Only loop reads these values, from the round gate row, and it
+    reads the second value from the row because the polish pass changes fixes.md later. Polish
+    gates and tier gates set the same lines, which nothing reads."""
     result = summary(folder)
     causes = []
     statuses = ""
@@ -648,8 +690,8 @@ def gate(run, step, label, folder):
         step.detail = (f"VALIDATED: {found.group(1) if found else '0'}\n"
                        f"FIXED_MAJOR: {'yes' if fixed_major(folder) else 'no'}")
         return None
-    return Stop(step.ident, f"{label} gate: {'; '.join(causes)}", folder,
-                f"In {run.tree}, run /{run.skill_names[2]} {folder}", "gate")
+    return Stop(step.ident, f"{prefix} gate: {'; '.join(causes)}", folder,
+                f"In {run.tree}, run /{run.skill_names.fix} {folder}", "gate")
 
 
 def status_link(review):
@@ -703,7 +745,7 @@ def final_check_issues(run, label, where, rows=None):
     if not issues:
         return ["None."]
     return status_link(review) + issues + [
-        "", f"Run /{run.skill_names[2]} {folder} {where}."]
+        "", f"Run /{run.skill_names.fix} {folder} {where}."]
 
 
 def review_tables(run, reviews):
@@ -756,9 +798,10 @@ def issues_section(tables):
 
 def open_issues(validation, fixes):
     """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of a review,
-    given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, or a confirmed verdict
-    without a fixed row. Issues come in the order of SEVERITIES, then of validation.md. The shown status
-    follows shown_status in skills/validate-review/scripts/triage.py."""
+    given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, or
+    a confirmed verdict without a fixed row. Issues come in the order of SEVERITIES, then of
+    validation.md. The shown status follows shown_status in
+    skills/validate-review/scripts/triage.py."""
     statuses = {}
     for row in fixes:
         for ident in row.get("ID", "").split(","):
@@ -996,8 +1039,8 @@ def check_step(run, step_id):
     if run.complete:
         raise Refused("the run is complete")
     if run.stopped:
-        raise Refused(f"the run is stopped at {run.log.rows[run.stop_index].step}. Run resume "
-                      "first")
+        raise Refused(f"the run is stopped at {run.log.rows[run.stop_index].step}. Run "
+                      f"{run.resume_command()} first")
     found = current(run)
     if found is None:
         raise Refused("no step is left. Run next")

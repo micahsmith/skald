@@ -24,7 +24,8 @@ run_test() {
   cd "$SANDBOX" || exit 1
   export SANDBOX HOME="$SANDBOX" XDG_CONFIG_HOME="$SANDBOX/.config"
   # Keeps __pycache__ out of skills/, so that the working tree stays clean. An inherited
-  # PYTHONPYCACHEPREFIX would move bytecode elsewhere, so tests that look for __pycache__ would miss it.
+  # PYTHONPYCACHEPREFIX would move bytecode elsewhere, so tests that look for __pycache__ would miss
+  # it.
   export PYTHONDONTWRITEBYTECODE=1
   unset PYTHONPYCACHEPREFIX
   export GIT_CONFIG_GLOBAL="$SANDBOX/.gitconfig" GIT_CONFIG_NOSYSTEM=1

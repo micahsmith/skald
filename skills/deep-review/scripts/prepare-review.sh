@@ -253,7 +253,8 @@ header_path() {
 # stacked on another branch, that branch is listed first, and a review against BASE also
 # covers its changes.
 STACK_PARENTS="$(
-  git for-each-ref --format='%(objectname) %(refname:short)' --merged="$TARGET" --no-merged="$BASE" refs/heads |
+  git for-each-ref --format='%(objectname) %(refname:short)' --merged="$TARGET" \
+    --no-merged="$BASE" refs/heads |
     while IFS=' ' read -r sha b; do
       [ "$sha" = "$TARGET_SHA" ] && continue
       printf '%s %s\n' "$(git rev-list --count "$b..$TARGET" --)" "$b"

@@ -25,7 +25,7 @@ import re
 import subprocess
 
 import flow
-from flow import Log, Refused, Row, Step, Stop, fail, git, git_or_fail
+from flow import Log, Refused, Row, Step, fail, git, git_or_fail, resume_stop
 from plan_file import LINK, load
 
 USAGE = """Usage:
@@ -70,11 +70,7 @@ class Run(flow.Run):
             self.log.hashes = []
         self.work_dir = self.log_dir
         self.tree = os.path.join(self.work_dir, "worktree")
-        # prepare-review.sh puts the review directories in the work directory itself when its name
-        # is reviews.
-        self.reviews = self.work_dir
-        if os.path.basename(self.work_dir) != "reviews":
-            self.reviews = os.path.join(self.work_dir, "reviews")
+        self.reviews = flow.reviews_folder(self.work_dir)
         self.plan_path = os.path.join(self.work_dir, link_target(self.log, "Plan"))
         self.spec = None
         if self.log.header.get("Spec", "None") != "None":
@@ -135,7 +131,7 @@ class Run(flow.Run):
         yield from flow.loop(self, ROUNDS, CHECK, self.start)
 
     def review_prompt(self, label, base, floor):
-        prompt = f"/{self.skill_names[0]} {self.branch} {base} --work-dir {self.work_dir}"
+        prompt = f"/{self.skill_names.review} {self.branch} {base} --work-dir {self.work_dir}"
         prompt += " --spec " + (self.spec or "none")
         prompt += f" --plan {self.plan_path} --label {label}"
         if floor:
@@ -276,10 +272,6 @@ def command_resume(log_path):
     return 0
 
 
-def resume_stop(reason, detail, what_next):
-    return Stop("resume", "resume: " + reason, detail, what_next, "resume")
-
-
 def check_worktree(run):
     """Returns the Stop of the first check of the worktree that fails: it is a git worktree, it is
     on the run's branch, and its HEAD descends from the last recorded commit. Else returns None."""
@@ -387,9 +379,7 @@ def check_init(plan_arg, plan_path, branch):
         spec = os.path.join(work_dir, LINK.match(plan.spec_value).group(1))
     for label, value in (("branch name", branch), ("plan path", plan_path), ("spec path", spec)):
         if value and not flow.SAFE_PROMPT_TEXT.match(value):
-            raise Refused(f"the {label} {value} holds a character outside letters, digits, and . / "
-                          "_ @ + -. The shell would expand or split it in the child step's prompt. "
-                          "Rename it")
+            raise Refused(flow.unsafe_text(label, value))
     if git(root, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).returncode == 0:
         raise Refused(f"the branch {branch} exists. Choose a new branch name")
     worktree = os.path.join(work_dir, "worktree")

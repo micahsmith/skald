@@ -239,7 +239,7 @@ test_header_is_read_by_triage() {
 }
 
 # Checks that run.py's SPEC_LINE reads the Spec line of the real header and finds the path that
-# SPEC_PATH names. The test parses run.py with ast because run.py is a script, not a module.
+# SPEC_PATH names. The test parses run.py with ast because tests must not import the run scripts.
 test_header_is_read_by_run_review_flow() {
   setup_repo
   touch "$W/spec-2026-12-08.md"
@@ -368,7 +368,7 @@ assert_line() {
   grep -q -x -F -e "$2" <<< "$1" || fail "$(printf 'expected the line %s in:\n%s' "$2" "$1")"
 }
 
-# T6
+# plan-2026-12-15.md T6
 test_floor_line_ends_the_header() {
   setup_repo
   run prep --work-dir "$W" --min-sev Major
@@ -381,7 +381,7 @@ test_floor_line_ends_the_header() {
   fi
 }
 
-# T7
+# plan-2026-12-15.md T7
 test_bad_floor_creates_no_review_dir() {
   setup_repo
   run prep --work-dir "$W" --min-sev major
@@ -396,7 +396,7 @@ test_bad_floor_creates_no_review_dir() {
 
 # Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
 # which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
-# because AC-41 bars importing flow.
+# because the run scripts must not import flow.
 test_rank_and_verdict_copies_agree() {
   local values names below floor verdicts confirmed
   values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
@@ -445,7 +445,7 @@ PY
   done
 }
 
-# T9
+# plan-2026-12-15.md T9
 test_skill_states_the_floor_and_the_base() {
   local skill_md=$REPO/skills/deep-review/SKILL.md hint text
   hint=$(grep '^argument-hint:' "$skill_md") || fail "deep-review's SKILL.md has no argument-hint line"
@@ -464,7 +464,7 @@ test_skill_states_the_floor_and_the_base() {
     fail "no sort sentence of deep-review's SKILL.md names False before Below floor"
 }
 
-# T10
+# plan-2026-12-15.md T10
 test_branch_named_like_a_folder_works_as_target_and_base() {
   setup_folder_branches
   run prep --work-dir "$W" feature main
@@ -477,7 +477,7 @@ test_branch_named_like_a_folder_works_as_target_and_base() {
   assert_line "$(section 'changed files (name-status)')" $'A\tb.txt'
 }
 
-# T11
+# plan-2026-12-15.md T11
 test_run_folder_changes_neither_numbering_nor_search() {
   setup_run_folder
   local search folder

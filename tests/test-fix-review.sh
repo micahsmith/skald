@@ -1228,7 +1228,7 @@ row_ids() {
   statuses | awk '{ print $1 }' | sort
 }
 
-# T1
+# plan-2026-12-15.md T1
 test_floor_queues_only_the_issues_at_or_above_it() {
   validated_floor_report
   run triage fix "$D" --auto --min-sev Major
@@ -1240,7 +1240,7 @@ test_floor_queues_only_the_issues_at_or_above_it() {
   assert_contains "$(printf '%s\n' "$stdout" | grep '^Statuses:')" '1 validated'
 }
 
-# T2
+# plan-2026-12-15.md T2
 test_later_fix_without_the_floor_adds_the_held_back_row() {
   validated_floor_report
   run triage fix "$D" --auto --min-sev Major
@@ -1251,7 +1251,7 @@ test_later_fix_without_the_floor_adds_the_held_back_row() {
   assert_eq queued "$(status_of DES-1)"
 }
 
-# T3
+# plan-2026-12-15.md T3
 test_floor_holds_without_auto_and_in_either_order() {
   validated_floor_report
   local first=$D
@@ -1276,7 +1276,7 @@ assert_bad_floor() {
   assert_missing "$D/fixes.md"
 }
 
-# T4
+# plan-2026-12-15.md T4
 test_bad_floor_is_a_usage_error() {
   validated_floor_report
   assert_bad_floor --min-sev major
@@ -1284,7 +1284,7 @@ test_bad_floor_is_a_usage_error() {
   assert_bad_floor --auto --min-sev
 }
 
-# T5
+# plan-2026-12-15.md T5
 test_skill_states_the_floor() {
   local skill_md=$REPO/skills/fix-review/SKILL.md
   assert_contains "$(grep '^argument-hint:' "$skill_md")" '--min-sev <severity>'

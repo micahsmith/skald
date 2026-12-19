@@ -114,7 +114,7 @@ state() {
   (cd "$REVIEWS" && find . | LC_ALL=C sort)
 }
 
-# T33
+# plan-2026-12-15.md T33
 test_new_run_with_a_work_dir() {
   new_repo
   start_run feature/x --work-dir "$W"
@@ -131,7 +131,7 @@ test_new_run_with_a_work_dir() {
   assert_contains "$(header Status)" 'Status:** running'
 }
 
-# T34
+# plan-2026-12-15.md T34
 test_new_run_with_folder() {
   new_repo
   start_run feature/x --folder "$PROJ/scratch"
@@ -143,7 +143,7 @@ test_new_run_with_folder() {
   assert_contains "$(header Folder)" "\`--base $SANDBOX/out/reviews\`"
 }
 
-# T35
+# plan-2026-12-15.md T35
 test_target_labels_and_the_number_after_a_complete_run() {
   new_repo
   git branch Feature/X_2 "$TARGET"
@@ -177,7 +177,7 @@ test_a_branch_that_shares_its_name_with_a_tag_keeps_its_name() {
   assert_eq "$W/reviews/run-01-v1" "$RUN"
 }
 
-# T36
+# plan-2026-12-15.md T36
 test_review_only_mode_uses_a_detached_worktree_and_three_steps() {
   new_repo
   git checkout -q feature/x
@@ -204,7 +204,7 @@ test_review_only_mode_prints_no_spec() {
   assert_eq none "$(key SPEC)"
 }
 
-# T37
+# plan-2026-12-15.md T37
 test_missing_and_unrelated_refs_create_nothing() {
   local blob tree
   new_repo
@@ -228,7 +228,7 @@ test_missing_and_unrelated_refs_create_nothing() {
   assert_eq 1 "$(worktree_count)"
 }
 
-# T38
+# plan-2026-12-15.md T38
 test_default_target_and_base_and_a_base_that_moves_later() {
   new_repo
   git checkout -q feature/x
@@ -252,7 +252,7 @@ test_default_target_and_base_and_a_base_that_moves_later() {
   assert_word "$stdout" master
 }
 
-# T39
+# plan-2026-12-15.md T39
 test_fetch_only_on_request_and_a_failed_fetch_warns() {
   new_repo
   push_from_clone feature/x
@@ -269,7 +269,7 @@ test_fetch_only_on_request_and_a_failed_fetch_warns() {
   assert_contains "$(grep '^WARNING:' <<< "$stderr" || true)" fetch
 }
 
-# T40
+# plan-2026-12-15.md T40
 test_rerun_resumes_and_a_conflicting_base_refuses() {
   local warning
   new_repo
@@ -302,7 +302,7 @@ test_rerun_resumes_and_a_conflicting_base_refuses() {
   assert_eq "$MAIN" "$(git rev-parse origin/main)"
 }
 
-# T41
+# plan-2026-12-15.md T41
 test_prompts_the_childs_tree_and_folder_and_the_probes_log() {
   new_repo
   mkdir -p "$SANDBOX/bin"
@@ -335,7 +335,7 @@ test_prompts_the_childs_tree_and_folder_and_the_probes_log() {
   assert_eq "/code-skillset:validate-review $PROJ/scratch/reviews/01-feature-x-r1" "$(key PROMPT)"
 }
 
-# T42
+# plan-2026-12-15.md T42
 test_resume_stops_when_the_worktree_is_gone_or_moved() {
   new_repo
   start_run feature/x --work-dir "$W"
@@ -391,7 +391,7 @@ test_resume_refuses_a_folder_that_moved_but_accepts_a_symlink_to_it() {
   assert_log_unchanged
 }
 
-# T43
+# plan-2026-12-15.md T43
 test_reviews_folder_inside_the_tree_must_be_ignored() {
   new_repo
   try_start feature/x --folder "$PROJ"
@@ -410,11 +410,46 @@ test_reviews_folder_inside_the_tree_must_be_ignored() {
   start_run feature/x --folder "$PROJ"
 }
 
+# The run folder and the review directory that prepare-review.sh makes from the run's Folder value
+# have the same physical parent, whatever the folder's name or links.
+test_run_folder_and_review_directory_share_a_physical_parent() {
+  new_repo
+  mkdir -p "$SANDBOX/a/reviews" "$SANDBOX/b/stuff" "$SANDBOX/c/reviews"
+  ln -s "$SANDBOX/a/reviews" "$SANDBOX/rv"
+  ln -s "$SANDBOX/b/stuff" "$SANDBOX/reviews"
+  local folder flags review_dir
+  for folder in "$SANDBOX/a/reviews" "$SANDBOX/c" "$SANDBOX/rv" "$SANDBOX/reviews"; do
+    start_run feature/x --folder "$folder"
+    flags=$(header Folder | sed 's/^[^`]*`\(.*\)`.*/\1/')
+    run bash "$REPO/skills/deep-review/scripts/prepare-review.sh" --no-fetch $flags feature/x main
+    assert_status 0
+    review_dir=$(sed -n 's/^REVIEW_DIR=//p' <<< "$stdout")
+    assert_eq "$(cd "$(dirname "$review_dir")" && pwd -P)" "$(cd "$REVIEWS" && pwd -P)"
+    git -C "$PROJ" worktree remove --force "$TREE"
+    rm -rf "$RUN"
+    git -C "$PROJ" worktree prune
+  done
+}
+
 # A value edited in the run log must pass the same prompt-safe check as `start`.
 test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
   new_repo
   start_run feature/x --work-dir "$W"
-  sed -i 's|`--work-dir [^`]*`|`--work-dir /tmp/a b;$(id)`|' "$LOG"
+  rewrite "$LOG" sed 's|`--work-dir [^`]*`|`--work-dir /tmp/a b;$(id)`|'
+  run_py next "$LOG"
+  assert_status 2
+  assert_one_error
+  assert_eq '' "$stdout"
+}
+
+# A skill name from the probe reaches every child prompt, so it must pass the prompt-safe check.
+test_unsafe_skill_name_from_the_probe_is_refused_in_the_child_prompt() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  next_step
+  assert_eq probe "$STEP"
+  rec ok 'SKILL: p";touch${IFS}/tmp/pwned;":deep-review' 'SKILL: code-skillset:validate-review' \
+    'SKILL: code-skillset:fix-review'
   run_py next "$LOG"
   assert_status 2
   assert_one_error
@@ -431,7 +466,7 @@ test_deleted_worktree_of_the_target_branch_is_refused_with_the_prune_remedy() {
   assert_contains "$stdout" "git -C $PROJ worktree prune"
 }
 
-# T44
+# plan-2026-12-15.md T44
 test_reviews_folder_inside_a_linked_worktree_is_refused_and_reviews_outlive_the_worktree() {
   local file
   new_repo
@@ -471,7 +506,7 @@ test_head_names_resolve_in_the_callers_linked_worktree() {
   assert_contains "$(header Base)" "\`HEAD\`, merge-base \`$TARGET\`"
 }
 
-# T45
+# plan-2026-12-15.md T45
 test_failing_child_retries_once_then_stops_and_resumes() {
   local child_log
   new_repo
@@ -514,7 +549,7 @@ test_a_review_child_that_makes_no_folder_does_not_adopt_an_earlier_runs_folder()
   assert_eq RESULT=failed "$stdout"
 }
 
-# T46
+# plan-2026-12-15.md T46
 test_failed_probe_stops_and_a_resume_reruns_it() {
   new_repo
   start_run feature/x --folder "$PROJ/scratch"
@@ -531,7 +566,20 @@ test_failed_probe_stops_and_a_resume_reruns_it() {
   assert_eq 1 "$(key ATTEMPT)"
 }
 
-# T47
+test_record_refuses_while_stopped_and_names_this_flows_resume_command() {
+  new_repo
+  start_run feature/x --folder "$PROJ/scratch"
+  next_step
+  rec failed 'REASON: no skill'
+  next_step
+  assert_stopped
+  rec ok
+  assert_status 1
+  assert_contains "$stdout" '/run-review-flow feature/x'
+  if [[ "$stdout" == *"Run resume"* ]]; then fail "the refusal names a resume command: $stdout"; fi
+}
+
+# plan-2026-12-15.md T47
 test_review_only_batch() {
   local issues
   new_repo
@@ -557,7 +605,7 @@ test_review_only_batch() {
   fi
 }
 
-# T48
+# plan-2026-12-15.md T48
 test_completion_happens_once() {
   new_repo
   start_run feature/x --work-dir "$W"
@@ -583,7 +631,7 @@ test_completion_happens_once() {
   assert_eq "$(awk '$0 == "## Final Batch" { on = 1 } on' "$LOG")" "$stdout"
 }
 
-# T49
+# plan-2026-12-15.md T49
 test_worktree_goes_on_completion_unless_git_refuses() {
   local kept
   new_repo
@@ -619,7 +667,7 @@ test_worktree_goes_on_completion_unless_git_refuses() {
   assert_contains "$(section Worktree)" Removed.
 }
 
-# T50
+# plan-2026-12-15.md T50
 test_run_review_flow_links_the_shared_files() {
   local dir=$REPO/skills/run-review-flow name
   for name in flow.py child.sh probe.sh probe_check.py; do
@@ -630,7 +678,7 @@ test_run_review_flow_links_the_shared_files() {
   [ -f "$RUN_PY" ] && [ ! -L "$RUN_PY" ] || fail "$RUN_PY is not a regular file"
 }
 
-# T51
+# plan-2026-12-15.md T51
 test_run_script_parses_as_python_3_8_and_refuses_3_10() {
   run python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3, 8))' \
     "$RUN_PY"
@@ -641,7 +689,7 @@ test_run_script_parses_as_python_3_8_and_refuses_3_10() {
   assert_contains "$stderr" 3.11
 }
 
-# T52
+# plan-2026-12-15.md T52
 test_usage_errors_and_unsafe_names() {
   new_repo
   git branch 'feat$x' "$TARGET"
@@ -716,6 +764,38 @@ test_config_files_on_the_target_warn() {
   assert_contains "$warning" 'CLAUDE.md'
   assert_contains "$warning" 'sub/.mcp.json'
   assert_contains "$warning" 'trust check'
+  git checkout -q -b feature/y main
+  mkdir -p cfg sub/.Claude
+  printf 'h\n' > cfg/settings.json
+  ln -s cfg .claude
+  printf 'h\n' > sub/.Claude/settings.json
+  printf 'c\n' > Claude.md
+  git add -A
+  git commit -q -m 'Add symlink and case variants'
+  git checkout -q main
+  try_start feature/y --work-dir "$PROJ/scratch/c"
+  assert_status 0
+  warning=$(grep '^WARNING:' <<< "$stderr")
+  assert_contains "$warning" '`.claude`'
+  assert_contains "$warning" 'sub/.Claude/settings.json'
+  assert_contains "$warning" 'Claude.md'
+}
+
+test_a_failed_config_check_warns() {
+  new_repo
+  local real
+  real=$(command -v git)
+  mkdir -p "$SANDBOX/bin"
+  printf '#!/bin/sh\n[ "$3" = diff ] && { echo "fatal: unable to read tree" >&2; exit 128; }\nexec %s "$@"\n' \
+    "$real" > "$SANDBOX/bin/git"
+  chmod +x "$SANDBOX/bin/git"
+  PATH=$SANDBOX/bin:$PATH
+  try_start feature/x --work-dir "$PROJ/scratch/a"
+  assert_status 0
+  local warning
+  warning=$(grep '^WARNING:' <<< "$stderr")
+  assert_contains "$warning" 'configuration check'
+  assert_contains "$warning" 'trust check'
 }
 
 # Removes the repository of new_repo, its remote, and the worktree $SANDBOX/other, then calls
@@ -756,7 +836,7 @@ fix_steps() {
     feature-x-check-review feature-x-check-validate done
 }
 
-# T53
+# plan-2026-12-15.md T53
 test_fix_mode_without_a_tree_on_the_target_uses_a_worktree_on_the_branch() {
   new_repo
   start_run feature/x --fix --work-dir "$W"
@@ -766,7 +846,7 @@ test_fix_mode_without_a_tree_on_the_target_uses_a_worktree_on_the_branch() {
   assert_contains "$(header Tree)" '`worktree/` on `feature/x`'
 }
 
-# T54
+# plan-2026-12-15.md T54
 test_fix_mode_on_the_current_clean_tree_runs_in_place() {
   new_repo
   git checkout -q feature/x
@@ -779,17 +859,18 @@ test_fix_mode_on_the_current_clean_tree_runs_in_place() {
   assert_contains "$(header Tree)" "in place, at \`$PROJ\`"
 }
 
-# T55
-test_fix_mode_refuses_a_tree_it_cannot_use_and_a_target_that_is_not_a_local_branch() {
+# Runs one refused `start --fix` and checks that no run folder or worktree appeared.
+refused_fix() {
   local trees
-  refused_fix() {
-    trees=$(worktree_count)
-    try_start "$@" --fix --work-dir "$W"
-    assert_status 1
-    assert_eq '' "$(find "$SANDBOX" -type d -name 'run-*')"
-    assert_eq "$trees" "$(worktree_count)"
-  }
+  trees=$(worktree_count)
+  try_start "$@" --fix --work-dir "$W"
+  assert_status 1
+  assert_eq '' "$(find "$SANDBOX" -type d -name 'run-*')"
+  assert_eq "$trees" "$(worktree_count)"
+}
 
+# plan-2026-12-15.md T55
+test_fix_mode_refuses_a_tree_it_cannot_use_and_a_target_that_is_not_a_local_branch() {
   fresh_repo
   git checkout -q feature/x
   printf 'changed\n' >> README.md
@@ -828,7 +909,7 @@ test_fix_mode_refuses_a_tree_it_cannot_use_and_a_target_that_is_not_a_local_bran
   refused_fix feature/x
 }
 
-# T56
+# plan-2026-12-15.md T56
 test_fix_on_a_review_only_run_refuses_and_a_fix_run_keeps_its_mode() {
   new_repo
   start_run feature/x --work-dir "$W"
@@ -839,7 +920,7 @@ test_fix_on_a_review_only_run_refuses_and_a_fix_run_keeps_its_mode() {
   assert_word "$stdout" review
   assert_word "$stdout" main
   assert_log_unchanged
-  # added: extends T56, since a refused start creates no run (FR-10).
+  # added: extends plan-2026-12-15.md T56, since a refused start creates no run.
   assert_missing "$W/reviews/run-02-feature-x"
   start_run feature/x --fix --work-dir "$PROJ/scratch/f"
   next_step
@@ -850,7 +931,7 @@ test_fix_on_a_review_only_run_refuses_and_a_fix_run_keeps_its_mode() {
   assert_eq fix "$MODE"
 }
 
-# T57
+# plan-2026-12-15.md T57
 test_fix_resume_checks() {
   local commit
   new_repo
@@ -884,7 +965,7 @@ test_fix_resume_checks() {
   assert_contains "$(key REASON)" feature/x
 }
 
-# T58: the implement-flow half is in tests/test-implement-flow.sh.
+# plan-2026-12-15.md T58: the implement-flow half is in tests/test-implement-flow.sh.
 test_fix_run_prints_the_keys_of_each_shared_kind() {
   new_repo
   printf '# Spec\n' > "$W/spec-2026-12-15.md"
@@ -911,7 +992,7 @@ test_fix_run_prints_the_keys_of_each_shared_kind() {
   assert_kind_keys
 }
 
-# T59
+# plan-2026-12-15.md T59
 test_start_steps_stop_and_a_resume_reruns_the_failed_step() {
   new_repo
   start_run feature/x --fix --work-dir "$W"
@@ -952,6 +1033,7 @@ test_start_steps_stop_and_a_resume_reruns_the_failed_step() {
   next_step
   assert_stopped
   assert_contains "$(key REASON)" 'the tie order is open'
+  assert_eq 'python3 -m unittest tests.test_sty' "$(key DETAIL)"
   resume_run --work-dir "$W"
   next_step
   assert_eq feature-x-r1-tests-triage "$STEP"
@@ -973,7 +1055,7 @@ resume_and_collect() {
   collect_steps
 }
 
-# T60
+# plan-2026-12-15.md T60
 test_kill_between_any_two_commands_of_a_fix_run_loses_nothing() {
   new_repo
   REVIEW_feature_x_r1=round-major
@@ -984,7 +1066,7 @@ test_kill_between_any_two_commands_of_a_fix_run_loses_nothing() {
   assert_eq "$(fix_steps)" "$(awk '{ print $1 }' "$SANDBOX/steps")"
 }
 
-# T61
+# plan-2026-12-15.md T61
 test_fix_sequence_prompts_and_commits() {
   new_repo
   REVIEW_feature_x_r1=round-major
@@ -1007,7 +1089,7 @@ test_fix_sequence_prompts_and_commits() {
     "$(git -C "$PROJ" log --reverse --format=%s "$TARGET..feature/x")"
 }
 
-# T62
+# plan-2026-12-15.md T62
 test_three_fix_rounds_then_the_check() {
   new_repo
   REVIEW_feature_x_r1=major-fixed
@@ -1024,7 +1106,34 @@ test_three_fix_rounds_then_the_check() {
   assert_same_commit "$(commit_of feature-x-r2-fixes-commit)" "$(base_of feature-x-check-review)"
 }
 
-# T63
+# The fix child of each round lets triage.py write fixes.md and ingest a fixed return, so that the
+# gate reads the table in the layout that triage.py writes, not a hand-written copy.
+fix_through_triage() {
+  case $STEP in
+    *-fix)
+      local dir triage
+      dir=$(key PROMPT)
+      dir=${dir##* }
+      triage=$REPO/skills/validate-review/scripts/triage.py
+      sed -i "s/0000000/$TARGET/g" "$dir/report.md"
+      (cd "$TREE" && python3 "$triage" fix "$dir" --auto --min-sev Major > /dev/null)
+      printf 'ID: SEC-1\nSTATUS: fixed\nFILES: wordstats/__main__.py\nTESTS: none\nNEEDS: none\nNOTE: Changed it.\n' \
+        > "$dir/returns/SEC-1.txt"
+      python3 "$triage" ingest "$dir" > /dev/null ;;
+  esac
+}
+
+test_gate_reads_a_fixed_major_row_that_triage_wrote() {
+  new_repo
+  REVIEW_feature_x_r1=major-unfixed
+  REVIEW_feature_x_r2=clean
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=fix_through_triage
+  drive_to feature-x-r2-review
+  grep -q 'FIXED_MAJOR: yes' "$LOG" || fail "the gate of round 1 did not record a fixed Major row: $(cat "$LOG")"
+}
+
+# plan-2026-12-15.md T63
 test_round_without_a_commit_ends_the_fix_run() {
   new_repo
   REVIEW_feature_x_r1=major-fixed
@@ -1037,7 +1146,7 @@ test_round_without_a_commit_ends_the_fix_run() {
   assert_no_step feature-x-check-review
 }
 
-# T64
+# plan-2026-12-15.md T64
 test_gates_of_a_fix_run_stop_and_resume_in_the_runs_tree() {
   new_repo
   git checkout -q feature/x
@@ -1075,7 +1184,7 @@ test_gates_of_a_fix_run_stop_and_resume_in_the_runs_tree() {
   assert_contains "$(key NEXT)" "$TREE"
 }
 
-# T65
+# plan-2026-12-15.md T65
 test_red_round_tests_go_to_two_triages_then_stop() {
   local attempt
   new_repo
@@ -1097,7 +1206,7 @@ test_red_round_tests_go_to_two_triages_then_stop() {
   assert_eq 'python3 -m unittest tests.test_sty' "$(key DETAIL)"
 }
 
-# T66
+# plan-2026-12-15.md T66
 test_major_issue_in_the_final_check_stops_nothing() {
   new_repo
   REVIEW_feature_x_check=check-major
@@ -1109,7 +1218,7 @@ test_major_issue_in_the_final_check_stops_nothing() {
   assert_eq '' "$(rows | awk '$2 == "stop"')"
 }
 
-# T67
+# plan-2026-12-15.md T67
 test_fix_batch() {
   local commits commit issues
   new_repo
@@ -1144,7 +1253,7 @@ test_fix_batch() {
   assert_eq 'Nothing was pushed or merged.' "$(printf '%s\n' "$stdout" | tail -n 1)"
 }
 
-# T68
+# plan-2026-12-15.md T68
 test_completed_fix_run_frees_the_branch_and_a_run_in_place_removes_nothing() {
   local recorded listed commit file
   new_repo
@@ -1178,7 +1287,7 @@ test_completed_fix_run_frees_the_branch_and_a_run_in_place_removes_nothing() {
   assert_line_starts "$(section Worktree | awk 'NF { print; exit }')" None:
 }
 
-# T69
+# plan-2026-12-15.md T69
 test_triage_brief_covers_a_run_without_a_plan() {
   local brief=$REPO/shared-scripts/TRIAGE.md input
   input=$(blocks "$brief" | grep -E -e '^([-*+] )?`?PLAN_FILE`?') ||
@@ -1188,7 +1297,7 @@ test_triage_brief_covers_a_run_without_a_plan() {
     fail "no sentence of TRIAGE.md says that every failing test is an existing test when PLAN_FILE is none"
 }
 
-# T70
+# plan-2026-12-15.md T70
 test_skill_states_its_contract() {
   local skill_md=$REPO/skills/run-review-flow/SKILL.md front hint text word kind
   front=$(awk 'NR == 1 && $0 == "---" { on = 1; next } on && $0 == "---" { exit } on' "$skill_md")
@@ -1216,6 +1325,11 @@ test_skill_states_its_contract() {
     fail "no sentence of SKILL.md tells the user to stop a running child before a rerun"
 }
 
+# Prints the bullet of a SKILL.md that starts with $1, with its continuation lines.
+rules_bullet() {
+  awk -v p="$1" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$2"
+}
+
 # The two SKILL.md files copy these texts, and flow.RESULTS owns the results they name.
 test_skill_files_agree_on_shared_step_kinds() {
   local run_md=$REPO/skills/run-review-flow/SKILL.md impl_md=$REPO/skills/implement-flow/SKILL.md
@@ -1223,24 +1337,24 @@ test_skill_files_agree_on_shared_step_kinds() {
   for kind in run-tests child; do
     a=$(grep -F -e "| \`$kind\` |" "$run_md")
     b=$(grep -F -e "| \`$kind\` |" "$impl_md")
-    [[ -n $a ]] || fail "the KIND table of run-review-flow lacks a $kind row"
+    [ -n "$a" ] || fail "the KIND table of run-review-flow lacks a $kind row"
     assert_eq "$a" "$b"
   done
   for kind in probe find-tests; do
     a=$(grep -F -e "| \`$kind\` |" "$run_md" | awk -F' [|] ' '{ print $NF }')
     b=$(grep -F -e "| \`$kind\` |" "$impl_md" | awk -F' [|] ' '{ print $NF }')
-    [[ -n $a ]] || fail "the KIND table of run-review-flow lacks a $kind row"
+    [ -n "$a" ] || fail "the KIND table of run-review-flow lacks a $kind row"
     assert_eq "$a" "$b"
   done
   for pattern in 'You MUST take every step' 'Details reach `record`' 'When `run.py` exits 1 or 2'; do
-    a=$(awk -v p="$pattern" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$run_md")
-    b=$(awk -v p="$pattern" 'index($0, "- " p) == 1 { on = 1; print; next } on && /^  / { print; next } { on = 0 }' "$impl_md")
-    [[ -n $a ]] || fail "the Rules of run-review-flow lack the bullet that starts: $pattern"
+    a=$(rules_bullet "$pattern" "$run_md")
+    b=$(rules_bullet "$pattern" "$impl_md")
+    [ -n "$a" ] || fail "the Rules of run-review-flow lack the bullet that starts: $pattern"
     assert_eq "$a" "$b"
   done
 }
 
-# T71: the search patterns are built from two pieces, so that this test does not match itself.
+# plan-2026-12-15.md T71: the search patterns are built from two pieces, so that this test does not match itself.
 test_docs_name_both_flows_and_no_old_name_remains() {
   local readme=$REPO/README.md slash='/imp' tick='`imp'
   awk 'index($0, "| `run-review-flow` |") == 1 { a = 1 } index($0, "| `implement-flow` |") == 1 { b = 1 }

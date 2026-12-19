@@ -24,7 +24,7 @@ import re
 import shutil
 
 import flow
-from flow import Log, Refused, Row, Step, Stop, fail, git, git_or_fail
+from flow import Log, Refused, Row, Step, fail, git, git_or_fail, resume_stop
 
 USAGE = """Usage:
   run.py start [<target>] [<base>] [--fix] (--work-dir <dir> | --folder <dir>) [--fetch]
@@ -58,6 +58,7 @@ class Run(flow.Run):
 
     def __init__(self, log_path):
         super().__init__(log_path)
+        self.worktree_result = None
         self.target, self.start = header_match(self.log, "Target", TARGET_LINE)
         self.base, self.merge_base = header_match(self.log, "Base", BASE_LINE)
         self.mode = self.log.header.get("Mode")
@@ -87,9 +88,8 @@ class Run(flow.Run):
             checked.append(("tree path", self.tree))
         for what, value in checked:
             if not flow.SAFE_PROMPT_TEXT.match(value):
-                fail(f"the run log {log_path} holds a {what} with a character outside letters, "
-                     "digits, and . / _ @ + -. The shell would expand or split it in the child "
-                     "step's prompt. Restore the value that run.py start wrote.")
+                fail(f"the run log {log_path} holds a {what} with {flow.SAFE_PROMPT_RULE}. "
+                     "Restore the value that run.py start wrote.")
         self.reviews = os.path.dirname(self.log_dir)
         self.rounds = [f"{self.label}-r{number}" for number in range(1, flow.FINAL_ROUNDS + 1)]
         self.check_label = self.label + "-check"
@@ -130,7 +130,7 @@ class Run(flow.Run):
         # A review-only prompt names the target commit, so that a branch that moves during the run
         # changes nothing.
         target = self.target if self.mode == "fix" else self.start
-        prompt = (f"/{self.skill_names[0]} {target} {base} {self.prompt_option} "
+        prompt = (f"/{self.skill_names.review} {target} {base} {self.prompt_option} "
                   f"{self.work_dir} --label {label}")
         if floor:
             prompt += " --min-sev " + floor
@@ -246,15 +246,10 @@ def parse_start(args):
     return positional[0], positional[1], option, folder, fetch, fix
 
 
-def reviews_folder(folder):
-    """Returns the reviews folder of the folder of --work-dir or --folder, which prepare-review.sh
-    places the same way."""
-    return folder if os.path.basename(folder) == "reviews" else os.path.join(folder, "reviews")
-
-
 def worktrees(cwd):
     """Returns a (path, branch ref or None, prunable) triple for each tree of git worktree list,
-    the main tree first. A prunable tree is one whose folder is gone. Raises Refused outside a git repository."""
+    the main tree first. A prunable tree is one whose folder is gone. Raises Refused outside a git
+    repository."""
     listed = git(cwd, "worktree", "list", "--porcelain")
     if listed.returncode != 0:
         raise Refused(f"git cannot list the worktrees of {cwd}: {' '.join(listed.stderr.split())}. "
@@ -284,7 +279,7 @@ def resolve(repository, name):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def target_name(cwd, repository, given):
+def target_name(cwd, given):
     """Returns the target name and the full ref of its branch, or None for a commit. The name is a
     branch name as given, else the full hash of a commit. Without given, the target is the current
     branch of cwd, else its HEAD commit. The name is given when it names nothing, and None when HEAD
@@ -313,9 +308,7 @@ def target_label(repository, name, ref, commit):
 
 def check_safe(what, value):
     if not flow.SAFE_PROMPT_TEXT.match(value):
-        raise Refused(f"the {what} {value} holds a character outside letters, digits, and . / _ @ "
-                      "+ -. The shell would expand or split it in the child step's prompt. Rename "
-                      "it, or choose another")
+        raise Refused(flow.unsafe_text(what, value) + ", or choose another")
 
 
 def inside(path, folder):
@@ -377,9 +370,7 @@ def log_title(path):
 
 
 def next_number(reviews):
-    numbers = [int(match.group(1)) for match in map(RUN_FOLDER.match, os.listdir(reviews))
-               if match and os.path.isdir(os.path.join(reviews, match.group(0)))]
-    return max(numbers, default=0) + 1
+    return flow.highest_number(reviews, RUN_FOLDER) + 1
 
 
 def print_start(run, resumed):
@@ -387,10 +378,6 @@ def print_start(run, resumed):
     print("MODE=" + run.mode)
     print("TREE=" + run.tree)
     print("RESUMED=" + resumed)
-
-
-def resume_stop(reason, detail, what_next):
-    return Stop("resume", "resume: " + reason, detail, what_next, "resume")
 
 
 def check_tree(run):
@@ -445,7 +432,7 @@ def resume(run, base, fetch, fix):
         raise Refused(f"the unfinished run {run.log_dir} reviews in {run.mode} mode against the "
                       f"base {run.base}, and --fix asks for fix mode. Repeat the run's arguments, "
                       "without --fix, to resume it, or delete the run folder to start over")
-    recorded = reviews_folder(run.work_dir)
+    recorded = flow.reviews_folder(run.work_dir)
     if os.path.realpath(recorded) != os.path.realpath(run.reviews):
         raise Refused(f"the unfinished run was started in {recorded}, but its run folder "
                       f"{run.log_dir} is now in {run.reviews}, so the recorded folder is stale. "
@@ -495,7 +482,8 @@ def fix_tree(cwd, name, ref, trees):
     holder, prunable = held
     if prunable:
         raise Refused(f"the target branch {name} is still registered to the tree {holder}, which "
-                      f"no longer exists. Run git -C {trees[0][0]} worktree prune, then start again")
+                      f"no longer exists. Run git -C {trees[0][0]} worktree prune, then start "
+                      "again")
     top = git(cwd, "rev-parse", "--show-toplevel")
     if top.returncode != 0:
         raise Refused(f"git cannot find the tree of {cwd}: {' '.join(top.stderr.split())}. Run "
@@ -556,10 +544,13 @@ def warn_on_config(repository, merge_base, commit):
     working folder."""
     diff = git(repository, "diff", "--name-only", "-z", merge_base, commit)
     if diff.returncode != 0:
+        sys.stderr.write("WARNING: the configuration check could not run, because git diff failed: "
+                         f"{' '.join(diff.stderr.split())}. Child sessions load the target's "
+                         "Claude Code configuration without a trust check\n")
         return
     touched = [path for path in diff.stdout.split("\0") if path and (
-        ".claude" in path.split("/")[:-1]
-        or path.rsplit("/", 1)[-1] in ("CLAUDE.md", "CLAUDE.local.md", ".mcp.json"))]
+        ".claude" in path.lower().split("/")
+        or path.rsplit("/", 1)[-1].lower() in ("claude.md", "claude.local.md", ".mcp.json"))]
     if touched:
         sys.stderr.write("WARNING: the target changes Claude Code configuration files, "
                          f"{', '.join(f'`{path}`' for path in touched)}. Child sessions load "
@@ -568,9 +559,7 @@ def warn_on_config(repository, merge_base, commit):
 
 def last_review_number(reviews):
     """Returns the highest number of a review directory in reviews, or 0."""
-    numbers = [int(match.group(1)) for match in map(REVIEW_FOLDER.match, os.listdir(reviews))
-               if match and os.path.isdir(os.path.join(reviews, match.group(0)))]
-    return max(numbers, default=0)
+    return flow.highest_number(reviews, REVIEW_FOLDER)
 
 
 def create(repository, name, ref, commit, base, merge_base, reviews, option, folder, *, fix,
@@ -629,8 +618,8 @@ def start(args):
     check_safe("folder path", folder)
     trees = worktrees(cwd)
     repository = trees[0][0]
-    reviews = reviews_folder(folder)
-    name, ref = target_name(cwd, repository, given)
+    reviews = flow.reviews_folder(folder)
+    name, ref = target_name(cwd, given)
     if name:
         check_safe("target name", name)
         found = find_run(reviews, name)
@@ -642,7 +631,7 @@ def start(args):
         if fetched.returncode != 0:
             sys.stderr.write("WARNING: git fetch --all failed, so the run uses the local refs: "
                              f"{' '.join(fetched.stderr.split())}\n")
-        name, ref = target_name(cwd, repository, given)
+        name, ref = target_name(cwd, given)
         if name:
             check_safe("target name", name)
     commit, base, merge_base, in_place_tree = check_new(cwd, repository, name, ref, base, trees,

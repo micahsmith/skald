@@ -53,10 +53,11 @@ for skill in SKILLS if init is not None else ():
         reasons.append("the child lacks the %s skill. Install it where a session in the worktree "
                        "loads it." % skill)
 
-# --min-sev marks review skills new enough for the shared loop's prompts; older ones reject it. The init event lists
-# no argument hints, so the check reads each prefixed skill's SKILL.md under its plugin path. A bare
-# skill has no path in the init event, and the event does not say which copy wins, so the check
-# reads both the worktree's copy and the user's copy, and skips a copy that does not exist.
+# --min-sev marks review skills new enough for the shared loop's prompts; older ones reject it. The
+# init event lists no argument hints, so the check reads each prefixed skill's SKILL.md under its
+# plugin path. A bare skill has no path in the init event, and the event does not say which copy
+# wins, so the check reads both the worktree's copy and the user's copy, and skips a copy that does
+# not exist.
 plugin_paths = {}
 for plugin in (init or {}).get("plugins") or []:
     if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):

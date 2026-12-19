@@ -1269,7 +1269,7 @@ resume_and_collect() {
   collect_steps
 }
 
-# T30
+# plan-2026-12-15.md T30
 test_kill_between_any_two_commands() {
   new_run
   ON_STEP=resume_and_collect
@@ -1666,7 +1666,7 @@ test_round_2_base_is_round_1_head() {
   assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$base"
 }
 
-# T22
+# plan-2026-12-15.md T22
 test_loop_ends_without_a_commit() {
   new_run
   REVIEW_final_r1=major-fixed
@@ -1681,7 +1681,7 @@ test_loop_ends_without_a_commit() {
   assert_eq 'final-r1-fixes-commit empty' "$(rows | grep '^final-r1-fixes-commit ')"
 }
 
-# T23
+# plan-2026-12-15.md T23
 test_loop_ends_without_a_fixed_major_row() {
   new_run
   ON_STEP=collect_steps_and_prompts
@@ -1719,7 +1719,7 @@ three_rounds() {
   drive_to done
 }
 
-# T21
+# plan-2026-12-15.md T21
 test_loop_ends_after_round_3() {
   three_rounds
   assert_eq "$(printf 'final-%s-review\n' r1 r2 r3 check)" \
@@ -1835,7 +1835,7 @@ record_brief() {
   done
 }
 
-# T14: each brief returns every key that record requires of the kind it serves.
+# plan-2026-12-15.md T14: each brief returns every key that record requires of the kind it serves.
 test_brief_return_formats_hold_the_keys_of_results() {
   new_run
   drive_to t1-U1
@@ -1857,7 +1857,7 @@ test_brief_return_formats_hold_the_keys_of_results() {
   record_brief AGENT-TEST ok mismatch
 }
 
-# T13
+# plan-2026-12-15.md T13
 test_probe_runs_through_the_links_and_leaves_no_bytecode() {
   new_run
   mkdir -p "$SANDBOX/bin"
@@ -1912,7 +1912,7 @@ for line, why in bad:
 sys.exit(1 if bad else 0)
 '
 
-# T16
+# plan-2026-12-15.md T16
 test_run_script_and_shared_module_parse_as_python_3_8_and_refuse_3_10() {
   new_run
   local file
@@ -1932,7 +1932,7 @@ for name in sys.argv[1:]:
   assert_contains "$stderr" 3.11
 }
 
-# T17
+# plan-2026-12-15.md T17
 test_stop_names_implement_flow() {
   new_run
   drive_to probe
@@ -1970,7 +1970,7 @@ assert_row() {
   rows | grep -q -x -F -e "$1" || fail "$(printf 'the rows lack %s:\n%s' "$1" "$(rows)")"
 }
 
-# T18
+# plan-2026-12-15.md T18
 test_final_loop_follows_the_step_order() {
   new_run
   polish_variants
@@ -1985,7 +1985,7 @@ test_final_loop_follows_the_step_order() {
     "$(git log -4 --reverse --format=%s feature/wordstats)"
 }
 
-# T19
+# plan-2026-12-15.md T19
 test_loop_prompts_carry_the_floors() {
   new_run
   polish_variants
@@ -2005,13 +2005,13 @@ test_loop_prompts_carry_the_floors() {
   assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --no-fetch" \
     "$(prompt_of final-check-review)"
   assert_same_commit "$(commit_of final-r1-fixes-commit)" "$h"
-  # added: extends T19, with round 2's fix and polish prompts (AC-18).
+  # added: extends plan-2026-12-15.md T19, with round 2's fix and polish prompts.
   r2=$WD/reviews/04-final-r2
   assert_eq "/code-skillset:fix-review --auto --min-sev Major $r2" "$(prompt_of final-r2-fix)"
   assert_eq "/code-skillset:fix-review --auto $r2" "$(prompt_of final-r2-polish)"
 }
 
-# T20
+# plan-2026-12-15.md T20
 test_each_tier_has_one_checkpoint_that_keeps_its_prompts() {
   new_run
   ON_STEP=collect_steps_and_prompts
@@ -2025,7 +2025,7 @@ test_each_tier_has_one_checkpoint_that_keeps_its_prompts() {
   assert_eq '' "$(awk '$1 ~ /^t/ && $1 ~ /-polish|-check/ { print $1 }' "$SANDBOX/steps")"
 }
 
-# T24
+# plan-2026-12-15.md T24
 test_polish_commit_alone_starts_the_final_suite_and_the_check() {
   new_run
   REVIEW_final_r1=round-suggestion
@@ -2055,7 +2055,7 @@ queued_polish_gate() {
   next_step
 }
 
-# T25
+# plan-2026-12-15.md T25
 test_polish_gate_stops_on_a_queued_row() {
   queued_polish_gate
   assert_stopped
@@ -2067,7 +2067,7 @@ test_polish_gate_stops_on_a_queued_row() {
   assert_row 'final-r1-polish-gate stop'
 }
 
-# T26
+# plan-2026-12-15.md T26
 test_polish_gate_stop_resumes_with_the_user_fixes() {
   queued_polish_gate
   assert_stopped
@@ -2096,7 +2096,7 @@ assert_final_r1_gate_stop() {
   assert_contains "$(key NEXT)" "In $WT, run /code-skillset:fix-review $WD/$R1_DIR"
 }
 
-# T27
+# plan-2026-12-15.md T27
 test_final_round_gate_stops_on_a_major_row_and_again_on_a_resume() {
   new_run
   REVIEW_final_r1=major-blocked
@@ -2110,7 +2110,19 @@ test_final_round_gate_stops_on_a_major_row_and_again_on_a_resume() {
   assert_eq 2 "$(rows | grep -c -x 'final-r1-gate stop')"
 }
 
-# T28
+test_polish_child_that_never_ran_fails_and_retries() {
+  new_run
+  REVIEW_final_r1=round-suggestion
+  drive_to final-r1-polish
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  assert_eq final-r1-polish "$STEP"
+  assert_eq 2 "$(key ATTEMPT)"
+}
+
+# plan-2026-12-15.md T28
 test_red_polish_tests_go_to_two_triages_then_stop() {
   new_run
   REVIEW_final_r1=round-suggestion
@@ -2133,7 +2145,7 @@ test_red_polish_tests_go_to_two_triages_then_stop() {
   assert_eq 'python3 -m unittest tests.test_des' "$(key DETAIL)"
 }
 
-# T29
+# plan-2026-12-15.md T29
 test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   new_run
   REVIEW_final_check=check-major
@@ -2159,7 +2171,7 @@ test_final_check_unclear_major_issue_reaches_the_batch() {
   assert_contains "$(final_check_issues)" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
 }
 
-# T31
+# plan-2026-12-15.md T31
 test_rerun_inside_the_polish_pass_repeats_and_skips_no_step() {
   new_run
   polish_variants
@@ -2168,7 +2180,7 @@ test_rerun_inside_the_polish_pass_repeats_and_skips_no_step() {
   assert_eq "$(polish_steps)" "$(steps_after suite-commit)"
 }
 
-# T58: the run-review-flow half is in tests/test-run-review-flow.sh.
+# plan-2026-12-15.md T58: the run-review-flow half is in tests/test-run-review-flow.sh.
 test_shared_step_kinds_print_the_keys_of_the_fixture() {
   new_run
   ON_STEP=collect_kind_keys

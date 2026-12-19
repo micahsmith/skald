@@ -192,9 +192,13 @@ base_of() {
   prompt_of "$1" | awk '{ print $3 }'
 }
 
-# Fails unless commits $1 and $2 are the same commit in TREE.
+# Fails unless commits $1 and $2 are the same commit in PROJ, or when either does not resolve. PROJ
+# shares its object store with the run's worktree and outlives it.
 assert_same_commit() {
-  assert_eq "$(git -C "$TREE" rev-parse "$1^{commit}")" "$(git -C "$TREE" rev-parse "$2^{commit}")"
+  local a b
+  a=$(git -C "$PROJ" rev-parse "$1^{commit}") || fail "cannot resolve $1 in $PROJ"
+  b=$(git -C "$PROJ" rev-parse "$2^{commit}") || fail "cannot resolve $2 in $PROJ"
+  assert_eq "$a" "$b"
 }
 
 # Prints the step that collect_steps saved after step $1.

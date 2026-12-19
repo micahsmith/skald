@@ -52,7 +52,7 @@ make_plugin() {
   local skill hint
   for skill in deep-review fix-review; do
     hint=$1
-    [ "$skill" = fix-review ] && hint=$2
+    if [ "$skill" = fix-review ]; then hint=$2; fi
     mkdir -p "$PLUGIN/skills/$skill"
     printf -- '---\nname: %s\nargument-hint: "%s"\n---\n' "$skill" "$hint" \
       > "$PLUGIN/skills/$skill/SKILL.md"
@@ -280,7 +280,7 @@ test_tester_brief_asks_for_the_plan_id_in_a_comment() {
   esac
 }
 
-# T12
+# plan-2026-12-15.md T12
 test_implement_flow_links_the_shared_files() {
   local dir=$REPO/skills/implement-flow name
   for name in flow.py child.sh probe.sh probe_check.py; do
@@ -296,7 +296,7 @@ code_lines() {
   (cd "$REPO" && grep -n -E -e "$1" tests/*.sh) | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true
 }
 
-# T15: the pattern and the sample statements are built from pieces, so that this test does not match
+# plan-2026-12-15.md T15: the pattern and the sample statements are built from pieces, so that this test does not match
 # itself.
 test_no_test_imports_a_run_script_or_the_shared_module() {
   local statement='(^|[^[:alnum:]_])(import|from)[[:space:]]+([[:alnum:]_.]+[[:space:]]*,[[:space:]]*)*' module='(run|flow)([^[:alnum:]_]|$)'

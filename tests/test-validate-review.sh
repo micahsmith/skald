@@ -649,7 +649,7 @@ test_template_verdict_judgment_and_risk_values_are_ingested() {
   done <<< "$deviations"
 }
 
-# T8
+# plan-2026-12-15.md T8
 test_validation_accepts_a_report_with_a_floor_line() {
   validated_floor_report
   awk '{ print } /^- \*\*Plan:\*\* / { print "- **Floor:** Major" }' "$D/report.md" > "$D/report.tmp"

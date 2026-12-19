@@ -29,6 +29,8 @@ script as the same flag:
 - `--spec <file>` and `--plan <file>`: the spec and the plan of the change. Pass `--spec none` when
   the change has no spec, so that the script does not look for one.
 - `--base <dir>`: the folder that holds the reviews folder, when there is no work directory.
+  `--base` always names a folder, never a branch, so give `BASE` only as the second reference or in
+  plain language.
 - `--label <label>`: the name of the review directory after its number.
 - `--min-sev <severity>`: the floor, which is `Blocking`, `Major`, `Suggestion`, or `Style`. The
   review reports only the issues at or above the floor.
@@ -40,7 +42,8 @@ Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is 
 ### 1. Prepare
 
 The prep script creates the review directory under the work directory, spec, plan, or `--base`
-folder that the caller gave. If the caller gave none of them, pass `--base` with the first of these that exists:
+folder that the caller gave. If the caller gave none of them, pass `--base` with the first of these
+that exists:
 
 1. **Reviews Directory.** A directory conventionally used for reviews (`reviews/` or similar).
 2. **Scratch Directory.** An existing scratch directory at the repository root (`tmp/`, `temp/`,
