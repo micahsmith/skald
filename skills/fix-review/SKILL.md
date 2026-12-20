@@ -1,7 +1,7 @@
 ---
 name: fix-review
 description: Applies the validated fixes of a `deep-review` review directory, and records each fix in the directory's `fixes.md`.
-argument-hint: "[--auto] [review-dir]"
+argument-hint: "[--auto] [--min-sev <severity>] [review-dir]"
 disable-model-invocation: true
 ---
 
@@ -34,6 +34,11 @@ Interactive mode is the default. The argument `--auto` selects automatic mode:
 - The review directory argument is REQUIRED. If it is missing, report the error and stop before you
   run any command, so that no file changes.
 
+The argument `--min-sev <severity>` sets a floor in interactive mode and in automatic mode alike.
+`<severity>` is `Blocking`, `Major`, `Suggestion`, or `Style`. Both modes pass the floor to every
+`triage.py fix` call, which then adds rows only for the issues at or above the floor. An issue below
+the floor gets no row, and stays `validated` until a run without the floor.
+
 ## Vocabulary
 
 Each row of `fixes.md` has one status:
@@ -62,10 +67,12 @@ interactive mode, if the argument is missing, find the directory by search.
 <!-- shared: find-review-dir -->
 <!-- end shared -->
 
-Run the script first. Add `--auto` in automatic mode:
+Run the script first. The options MUST follow the review directory, because the script reads its
+first argument as the directory. Add `--auto` in automatic mode, and `--min-sev <severity>` when the
+arguments hold a floor:
 
 ```sh
-python3 scripts/triage.py fix <review-dir>
+python3 scripts/triage.py fix <review-dir> [--auto] [--min-sev <severity>]
 ```
 
 `fix` checks that every issue has a verdict and that `HEAD` contains the commit under review. It
@@ -75,8 +82,8 @@ file that an earlier session left, and returns each `in-progress` row to `queued
 `Choices:`, `Not Fixed:`, `Discuss:`, and `Queued:`. A `group:` line under a row names the issues
 that share its root cause.
 
-If `fix` exits 1, report its error and stop. Exit 3 means that it kept a rejected return file from
-an earlier session, and printed its path. Delete that file, because its row is `queued` again.
+If `fix` exits 1 or 2, report its error and stop. Exit 3 means that it kept a rejected return file
+from an earlier session, and printed its path. Delete that file, because its row is `queued` again.
 
 List the uncommitted changes with `git status --porcelain` before any fixer starts. In interactive
 mode, show the list to the user, state that the fixes will mix with those changes, and continue. In

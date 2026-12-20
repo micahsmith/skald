@@ -648,3 +648,15 @@ test_template_verdict_judgment_and_risk_values_are_ingested() {
     assert_status 0
   done <<< "$deviations"
 }
+
+# plan-2026-12-15.md T8
+test_validation_accepts_a_report_with_a_floor_line() {
+  validated_floor_report
+  awk '{ print } /^- \*\*Plan:\*\* / { print "- **Floor:** Major" }' "$D/report.md" > "$D/report.tmp"
+  mv "$D/report.tmp" "$D/report.md"
+  grep -q -x -F -e '- **Floor:** Major' "$D/report.md" || fail "the Floor line was not added"
+  rm "$D/validation.md"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq 'Open: 3' "$(printf '%s\n' "$stdout" | tail -n 1)"
+}

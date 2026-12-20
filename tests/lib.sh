@@ -41,3 +41,46 @@ assert_file_is() {
 assert_missing() {
   [ ! -e "$1" ] && [ ! -L "$1" ] || fail "$1 exists"
 }
+
+# Fails unless the text $1 holds $2 as a whole word.
+assert_word() {
+  grep -q -w -F -e "$2" <<< "$1" || fail "$(printf 'expected the word %s in:\n%s' "$2" "$1")"
+}
+
+# Fails unless $1 is a symlink with a relative target that is itself not a symlink and is the
+# regular file $2.
+assert_link_to() {
+  local target
+  [ -L "$1" ] || fail "$1 is not a symlink"
+  target=$(readlink "$1")
+  case $target in /*) fail "$1 links to the absolute path $target" ;; esac
+  [ -f "$2" ] && [ ! -L "$2" ] || fail "$2 is not a regular file"
+  [ ! -L "$(dirname "$1")/$target" ] || fail "$1 links to another symlink, $target"
+  [ "$(dirname "$1")/$target" -ef "$2" ] || fail "$1 does not link to $2"
+}
+
+# Prints each paragraph and each list item of the Markdown file $1 after its front matter, one per
+# line. A block ends at a blank line and before a heading, a list item, a table row, or a fence.
+blocks() {
+  awk '
+    function flush() { if (text ~ /[^ ]/) print substr(text, 2); text = "" }
+    NR == 1 && $0 == "---" { front = 1; next }
+    front { if ($0 == "---") front = 0; next }
+    /^[ \t]*$/ || /^[ \t]*([-*+] |[0-9]+[.] |#|[|]|```|~~~)/ { flush() }
+    /^[ \t]*$/ { next }
+    { sub(/^[ \t]+/, ""); text = text " " $0 }
+    END { flush() }
+  ' "$1"
+}
+
+# Prints each sentence of the Markdown file $1 after its front matter, one per line, with runs of
+# spaces squeezed. A sentence ends at a period and a space and at the end of a block.
+sentences() {
+  blocks "$1" | awk '
+    {
+      gsub(/[ \t]+/, " ")
+      n = split($0, parts, "[.] ")
+      for (i = 1; i <= n; i++) if (parts[i] ~ /[^ ]/) print parts[i]
+    }
+  '
+}

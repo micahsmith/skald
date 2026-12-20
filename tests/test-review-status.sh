@@ -13,11 +13,6 @@ files_line() {
   grep '^- \*\*Files:\*\*' "$D/status.md"
 }
 
-# Prints the line after the status.md heading whose first ID is $1.
-line_of() {
-  awk -v h="### [$1]" 'on { print; exit } index($0, h) == 1 { on = 1 }' "$D/status.md"
-}
-
 # Prints the first ID of each entry under the status.md part named $1, joined by spaces, or the
 # part's only line when it has no entry.
 part_ids() {
@@ -177,6 +172,14 @@ test_stage_fixing() {
     "$(files_line)"
 }
 
+test_stage_fixing_under_a_floor() {
+  fix_default --auto --min-sev Major
+  run triage start "$D" 4
+  assert_status 0
+  render
+  assert_eq fixing "$(stage)"
+}
+
 test_stage_waiting() {
   fix_default
   run triage set "$D" LOG-1 status=skipped reason=x
@@ -231,18 +234,18 @@ test_validated_choice_needs_you_and_low_mechanical_does_not() {
 test_parts_sort_by_severity_then_id() {
   setup_repo
   write_report "[STY-1]|Long function|Style" "[LOG-10]|Ten|Major" "[SEC-1]|One|Blocking" \
-    "[LOG-2]|Two|Major"
+    "[LOG-2]|Two|Major" "[ODD-1]|Odd|Critical"
   run triage validate "$D"
   assert_status 0
   render
-  assert_eq "SEC-1 LOG-2 LOG-10 STY-1" "$(part_ids 'All other issues')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'All other issues')"
   assert_eq None. "$(part_ids 'Needs you')"
   assert_eq 'Blocking · **open**' "$(line_of SEC-1)"
   local id
-  for id in STY-1 LOG-10 SEC-1 LOG-2; do verdict "$id" unclear; done
+  for id in STY-1 LOG-10 SEC-1 LOG-2 ODD-1; do verdict "$id" unclear; done
   run triage ingest "$D"
   assert_status 0
-  assert_eq "SEC-1 LOG-2 LOG-10 STY-1" "$(part_ids 'Needs you')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'Needs you')"
   assert_eq None. "$(part_ids 'All other issues')"
 }
 

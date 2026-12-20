@@ -11,8 +11,8 @@ Give the prompt below to your agent. Use the same prompt to install, update, or 
 replaces any earlier copy, so every run ends in the same state.
 
 The `validate-review`, `fix-review`, and `merge-review` skills run `python3 scripts/triage.py`,
-`write-plan` runs `python3 scripts/check-plan.py`, and `implement` runs `python3 scripts/run.py`.
-These scripts need Python 3.11 or later.
+`write-plan` runs `python3 scripts/check-plan.py`, and `implement-flow` and `run-review-flow` each
+run their own `python3 scripts/run.py`. These scripts need Python 3.11 or later.
 
 Earlier versions of this prompt installed `skills/` from `main`. Some skill files on `main` now hold
 empty markers in place of shared text. Run the current prompt to switch to `dist`, which holds the
@@ -58,7 +58,8 @@ The hooks add these guides to the context at the start of every session and ever
 | `deep-review` | Review a branch in depth and write a consolidated report. |
 | `fix-review` | Fix the validated issues in a review. |
 | `handoff` | Compact the conversation into a handoff file. |
-| `implement` | Run a tiered plan on a new branch, with a review of each stream of each tier. |
+| `implement-flow` | Run a tiered plan on a new branch, with a review of each tier. |
+| `run-review-flow` | Review a branch and validate each issue; with `--fix`, also fix the issues and review the fixes. |
 | `land-worktree` | Move a worktree's uncommitted changes onto another tree, then remove the worktree. |
 | `merge-review` | Merge findings from another review into a `deep-review` report. |
 | `validate-review` | Validate the issues in a review and record the verdicts. |

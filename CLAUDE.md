@@ -28,6 +28,7 @@ Hooks that ship as part of the plugin are located in `hooks`.
 
 - Each skill is located at `skills/<name>/SKILL.md`. Skills MAY use progressive disclosure in order
   to reduce complexity.
+- A skill that runs other skills MUST end its name in `-flow`.
 - Before writing or editing a skill, read `skills/write-skill/GUIDELINES.md`. Every skill MUST
   follow it.
 - A skill MUST NOT refer to files outside its own folder. Skills share content in two ways:

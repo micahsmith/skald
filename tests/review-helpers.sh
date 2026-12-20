@@ -103,9 +103,38 @@ validate_fix_report() {
   assert_status 0
 }
 
+# Builds a review directory whose report holds SEC-1 (Major), DES-1 (Suggestion), and ODD-1
+# (Critical, an unknown severity that triage.py ranks as Major), and confirms each issue as
+# mechanical with low risk. The directory has no fixes.md. The first call builds the repository with
+# setup_repo, and each later call adds the next review directory to it. Sets D and ABS_D.
+validated_floor_report() {
+  if [ -d "$SANDBOX/repo" ]; then
+    cd "$SANDBOX/repo"
+    local n=1
+    while printf -v D 'scratch/reviews/%02d-t1' "$n"; [ -e "$D" ]; do n=$((n + 1)); done
+    ABS_D="$SANDBOX/repo/$D"
+    mkdir -p "$D"
+  else
+    setup_repo
+  fi
+  write_report "[SEC-1]|Token in logs|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
+    "[ODD-1]|Retry count overflows|Critical"
+  mkdir -p "$D/returns"
+  confirmed SEC-1 mechanical low no a.sh
+  confirmed DES-1 mechanical low no b.sh
+  confirmed ODD-1 mechanical low no c.sh
+  run triage validate "$D"
+  assert_status 0
+}
+
 # Validates the fix report, then runs fix with the arguments given, such as --auto.
 fix_default() {
   validated_fix_report
   run triage fix "$D" "$@"
   assert_status 0
+}
+
+# Prints the line after the status.md heading whose first ID is $1.
+line_of() {
+  awk -v h="### [$1]" 'on { print; exit } index($0, h) == 1 { on = 1 }' "$D/status.md"
 }

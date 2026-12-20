@@ -24,14 +24,51 @@ setup_repo() {
   W="$SANDBOX/repo/work"
 }
 
+# setup_repo, plus the branch feature, which starts at main and adds one commit that changes a.txt,
+# and the branch next, which starts at feature and adds one commit that creates b.txt. A last commit
+# on change/spec-flow adds feature/notes.txt, so the tree holds a folder named like the branch
+# feature. change/spec-flow stays checked out.
+setup_folder_branches() {
+  setup_repo
+  git checkout -q -b feature main
+  echo three >> a.txt
+  git commit -q -am three
+  git checkout -q -b next
+  echo b > b.txt
+  git add b.txt
+  git commit -q -m four
+  git checkout -q change/spec-flow
+  mkdir feature
+  echo notes > feature/notes.txt
+  git add feature/notes.txt
+  git commit -q -m notes
+}
+
+# setup_repo, plus the review directories 01-a and 02-b, each with report.md, and the run folder
+# run-07-b, which holds run.md and an empty logs folder. Sets REVIEWS to $W/reviews.
+setup_run_folder() {
+  setup_repo
+  REVIEWS=$W/reviews
+  mkdir -p "$REVIEWS/01-a" "$REVIEWS/02-b" "$REVIEWS/run-07-b/logs"
+  echo a > "$REVIEWS/01-a/report.md"
+  echo b > "$REVIEWS/02-b/report.md"
+  echo '# Run: b' > "$REVIEWS/run-07-b/run.md"
+}
+
 # Prints the value of a KEY= line from the last run.
 value() {
   printf '%s\n' "$stdout" | sed -n "s/^$1=//p"
 }
 
-# Prints the lines between "=== report header ===" and "=== end prep ===" from the last run.
+# Prints the lines after the line "=== $1 ===" of the last run, up to the next line that starts with
+# "===".
+section() {
+  printf '%s\n' "$stdout" | awk -v h="=== $1 ===" '$0 == h { on = 1; next } on && /^===/ { exit } on'
+}
+
+# Prints the report header section of the last run.
 header() {
-  printf '%s\n' "$stdout" | sed -n '/^=== report header ===$/,/^=== end prep ===$/p' | sed '1d;$d'
+  section 'report header'
 }
 
 short() {
@@ -201,6 +238,34 @@ test_header_is_read_by_triage() {
   assert_contains "$stdout" "PLAN=$W/plan-2026-12-08.md"
 }
 
+# Checks that run.py's SPEC_LINE reads the Spec line of the real header and finds the path that
+# SPEC_PATH names. The test parses run.py with ast because tests must not import the run scripts.
+test_header_is_read_by_run_review_flow() {
+  setup_repo
+  touch "$W/spec-2026-12-08.md"
+  run prep --work-dir "$W"
+  assert_status 0
+  review_dir=$(value REVIEW_DIR)
+  pattern=$(python3 -I -B - "$REPO/skills/run-review-flow/scripts/run.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SPEC_LINE":
+        print(node.value.args[0].value)
+PY
+)
+  [ -n "$pattern" ] || fail "run.py defines no SPEC_LINE"
+  found=$(python3 -I -B - "$pattern" "$review_dir" "$(header)" <<'PY'
+import os, re, sys
+pattern, folder, header = sys.argv[1:4]
+for line in header.splitlines():
+    match = re.match(pattern, line)
+    if match:
+        print(os.path.normpath(os.path.join(os.path.realpath(folder), match.group(1))))
+PY
+)
+  assert_eq "$(value SPEC_PATH)" "$found"
+}
+
 test_header_paths_resolve_from_a_worktree() {
   setup_repo
   touch "$W/spec-2026-12-08.md"
@@ -296,4 +361,135 @@ test_skill_names_the_keys_prep_prints() {
   done
   assert_contains "$stdout" '=== report header ==='
   assert_contains "$skill" '=== report header ==='
+}
+
+# Fails unless the text $1 has a line equal to $2.
+assert_line() {
+  grep -q -x -F -e "$2" <<< "$1" || fail "$(printf 'expected the line %s in:\n%s' "$2" "$1")"
+}
+
+# plan-2026-12-15.md T6
+test_floor_line_ends_the_header() {
+  setup_repo
+  run prep --work-dir "$W" --min-sev Major
+  assert_status 0
+  assert_eq '- **Floor:** Major' "$(header | tail -n 1)"
+  run prep --work-dir "$W"
+  assert_status 0
+  if header | grep -q '^- \*\*Floor:\*\*'; then
+    fail "$(printf 'the header without --min-sev has a Floor line:\n%s' "$(header)")"
+  fi
+}
+
+# plan-2026-12-15.md T7
+test_bad_floor_creates_no_review_dir() {
+  setup_repo
+  run prep --work-dir "$W" --min-sev major
+  assert_status 1
+  assert_contains "$stderr" ERROR:
+  local severity
+  for severity in Blocking Major Suggestion Style; do
+    assert_contains "$stderr" "$severity"
+  done
+  assert_missing "$W/reviews"
+}
+
+# Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
+# which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
+# because tests must not import flow.
+test_rank_and_verdict_copies_agree() {
+  local values names below floor verdicts confirmed
+  values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys, types
+sys.path.insert(0, sys.argv[1])
+import triage
+consts = {}
+for node in ast.parse(open(sys.argv[2]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED", "SHOWN_AS_VERDICT", "NEEDS_USER"):
+        consts[node.targets[0].id] = ast.literal_eval(node.value)
+def row(verdict):
+    return types.SimpleNamespace(cells={"verdict": verdict})
+validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
+shown_itself = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == v]
+needs = [s for s in triage.STATUSES + triage.VERDICTS if s != "validated" and triage.needs_you(None, s)]
+print("NAMES=" + " ".join(triage.SEVERITIES))
+print("FLOWSEV=" + " ".join(consts["SEVERITIES"]))
+print("FLOWVERDICTS=" + " ".join(consts["VERDICTS"]))
+print("TRIVERDICTS=" + " ".join(triage.VERDICTS))
+print("SHOWN=" + " ".join(consts["SHOWN_AS_VERDICT"]))
+print("SHOWNTRIAGE=" + " ".join(shown_itself))
+print("NEEDSFLOW=" + " ".join(sorted(consts["NEEDS_USER"])))
+print("NEEDSTRIAGE=" + " ".join(sorted(set(needs))))
+print("BELOW=" + " ".join(consts["BELOW_MAJOR"]))
+print("FLOOR=" + consts["LOOP_FLOOR"])
+print("VERDICTS=" + " ".join(validated))
+print("CONFIRMED=" + " ".join(consts["CONFIRMED"]))
+PY
+  )
+  names=$(sed -n 's/^NAMES=//p' <<< "$values")
+  below=$(sed -n 's/^BELOW=//p' <<< "$values")
+  floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
+  verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
+  confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
+  assert_eq "$(sed -n 's/^FLOWSEV=//p' <<< "$values")" "$names"
+  assert_eq "$(sed -n 's/^FLOWVERDICTS=//p' <<< "$values")" "$(sed -n 's/^TRIVERDICTS=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^SHOWN=//p' <<< "$values")" "$(sed -n 's/^SHOWNTRIAGE=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^NEEDSFLOW=//p' <<< "$values")" "$(sed -n 's/^NEEDSTRIAGE=//p' <<< "$values")"
+  assert_eq "${names#* $floor }" "$below"
+  assert_eq "$confirmed" "$verdicts"
+  setup_repo
+  local severity
+  for severity in $names; do
+    run prep --work-dir "$W" --min-sev "$severity"
+    assert_status 0
+  done
+}
+
+# plan-2026-12-15.md T9
+test_skill_states_the_floor_and_the_base() {
+  local skill_md=$REPO/skills/deep-review/SKILL.md hint text
+  hint=$(grep '^argument-hint:' "$skill_md") || fail "deep-review's SKILL.md has no argument-hint line"
+  assert_contains "$hint" --min-sev
+  assert_contains "$hint" --base
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--base <dir>' "$skill_md" ||
+    fail "deep-review's SKILL.md has no caller option item for --base <dir>"
+  grep -q -E -e '^[[:space:]]*([-*] |[|]).*--min-sev <severity>' "$skill_md" ||
+    fail "deep-review's SKILL.md has no caller option item for --min-sev <severity>"
+  text=$(sentences "$skill_md") || fail "cannot read $skill_md"
+  printf '%s\n' "$text" | grep -E -e '`Reason` is ' | grep -q -F 'Below floor' ||
+    fail "the reason list of deep-review's SKILL.md does not name Below floor"
+  printf '%s\n' "$text" | grep -F 'below the floor' | grep -F 'Below floor' | grep -q -i doubt ||
+    fail "no sentence of deep-review's SKILL.md drops a doubted candidate as Below floor"
+  printf '%s\n' "$text" | grep -i sort | grep -q 'False.*Below floor' ||
+    fail "no sort sentence of deep-review's SKILL.md names False before Below floor"
+}
+
+# plan-2026-12-15.md T10
+test_branch_named_like_a_folder_works_as_target_and_base() {
+  setup_folder_branches
+  run prep --work-dir "$W" feature main
+  assert_status 0
+  assert_contains "$(section diffstat)" a.txt
+  assert_line "$(section 'changed files (name-status)')" $'M\ta.txt'
+  run prep --work-dir "$W" next feature
+  assert_status 0
+  assert_contains "$(section diffstat)" b.txt
+  assert_line "$(section 'changed files (name-status)')" $'A\tb.txt'
+}
+
+# plan-2026-12-15.md T11
+test_run_folder_changes_neither_numbering_nor_search() {
+  setup_run_folder
+  local search folder
+  printf -v folder %q "$REVIEWS"
+  search=$(awk '/^```/ { on = !on; next } on && index($0, "<folder>")' \
+    "$REPO/shared-blocks/find-review-dir.md")
+  [ -n "$search" ] || fail "shared-blocks/find-review-dir.md holds no search command"
+  search=${search//<folder>/"$folder"}
+  run bash -c "$search"
+  assert_status 0
+  assert_eq 02-b/report.md "$stdout"
+  run prep --work-dir "$W"
+  assert_status 0
+  assert_eq "$W/reviews/03-change-spec-flow" "$(value REVIEW_DIR)"
 }
