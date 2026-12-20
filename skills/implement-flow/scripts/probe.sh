@@ -2,10 +2,12 @@
 # Usage: probe.sh <worktree> <work-dir> <log>
 # Starts one child session of claude in the worktree, on the smallest model, and checks that the
 # settings let it do what a run needs: it lists the three review skills, writes a file in the work
-# directory, runs shell commands, and meets no permission denial. On a pass, prints one
-# SKILL: <name> line for deep-review, validate-review, and fix-review, and exits 0. On a failure,
-# prints one REASON: <text> line per cause, and exits 1. Exits 2 when it cannot run. The stream goes to
-# <log>, and the probe's other files go in the folder of <log>.
+# directory, runs shell commands, and meets no permission denial. It also checks that the child's
+# deep-review and fix-review skills accept --min-sev. It finds the skills of a plugin, and bare ones
+# in the worktree's .claude/skills or in ${CLAUDE_CONFIG_DIR:-~/.claude}/skills. On a pass, prints
+# one SKILL: <name> line for deep-review, validate-review, and fix-review, and exits 0. On a
+# failure, prints one REASON: <text> line per cause, and exits 1. Exits 2 when it cannot run. The
+# stream goes to <log>, and the probe's other files go in the folder of <log>.
 set -uo pipefail
 
 # A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) capture below.
@@ -51,4 +53,4 @@ prompt="This session checks permissions. Do these steps in order, then stop.
   --add-dir "$work_dir") < /dev/null > "$log" 2> "$logs/probe.err"
 child_status=$?
 
-python3 "$(dirname "${BASH_SOURCE[0]}")/probe_check.py" "$log" "$child_status"
+python3 "$(dirname "${BASH_SOURCE[0]}")/probe_check.py" "$log" "$child_status" "$worktree"

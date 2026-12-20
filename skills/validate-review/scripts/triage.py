@@ -9,15 +9,20 @@ Commands:
                              that has none. Create <dir>/returns, and record each return file in
                              it. Print RETURNS=<path>, SPEC=<path>, and PLAN=<path>, then each
                              open row, then Open: <n>. SPEC and PLAN are absolute paths, or none.
-  fix      <dir> [--auto]    Check that every report issue has a verdict in validation.md, and
+  fix      <dir> [--auto] [--min-sev <severity>]
+                             Check that every report issue has a verdict in validation.md, and
                              that HEAD contains the Target commit. Create fixes.md, or add a row to
                              it for each validated issue that has none, with its first status.
-                             --auto queues more rows. Create <dir>/returns, and record each return
-                             file in it. Set each in-progress row to queued, and add `Partial fix
-                             may exist.` to its note when git shows a change in its files. Print
-                             RETURNS=<path>, then each part that has rows: Approvals:, Choices:,
-                             Not Fixed:, Discuss:, and Queued:. Print `  group: <IDs>` under a row
-                             whose issue names a group. End with Done: <n> fixed, <n> skipped.
+                             --auto queues more rows. --min-sev adds rows only for the issues whose
+                             severity ranks at or above <severity>. The ranks are Blocking, Major,
+                             Suggestion, then Style, and any other severity ranks as Major. A later
+                             fix without --min-sev adds the rows left out. Create <dir>/returns,
+                             and record each return file in it. Set each in-progress row to queued,
+                             and add `Partial fix may exist.` to its note when git shows a change
+                             in its files. Print RETURNS=<path>, then each part that has rows:
+                             Approvals:, Choices:, Not Fixed:, Discuss:, and Queued:. Print
+                             `  group: <IDs>` under a row whose issue names a group. End with
+                             Done: <n> fixed, <n> skipped.
   ingest   <dir> [<name>...] Record each return file in <dir>/returns, then delete it. A block
                              with VERDICT: goes to validation.md, and a block with STATUS: goes to
                              fixes.md. With names, record only those files. A name is a file name
@@ -68,11 +73,15 @@ RETURN_KEYS = (
     "ID", "VERDICT", "JUDGMENT", "RISK", "FOOTPRINT", "GROUP", "REASON", "FIX", "OPTIONS",
     "RECOMMEND", "DEVIATES", "STATUS", "FILES", "TESTS", "NEEDS", "NOTE",
 )
+# VERDICTS in shared-scripts/flow.py copies this list, so the two copies MUST change together.
 VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
 STATUSES = (
     "open", "validated", "queued", "awaiting-decision", "in-progress", "fixed", "blocked",
     "skipped", "rejected", "unclear",
 )
+# Severities rank Blocking, Major, Suggestion, Style. SEVERITIES and BELOW_MAJOR in
+# shared-scripts/flow.py and the --min-sev case in skills/deep-review/scripts/prepare-review.sh copy
+# this ranking, so the copies MUST change together.
 SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 PARTS = ("Approvals:", "Choices:", "Not Fixed:", "Discuss:", "Queued:")
 RETRY = "Retry after a blocked return. The first fixer wrote:"
@@ -89,9 +98,9 @@ def usage():
     sys.exit(2)
 
 
-def die(message):
+def die(message, code=1):
     print(f"ERROR: {message}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(code)
 
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -518,10 +527,21 @@ def needs_you(row, shown):
         shown == "validated" and needs_decision(row))
 
 
+def rank(severity):
+    return SEVERITIES.index(severity if severity in SEVERITIES else "Major")
+
+
+def below_floor(severity, floor):
+    """Returns whether `severity` ranks below `floor`. A severity outside SEVERITIES ranks as
+    Major. A floor of None holds nothing back."""
+    if floor is None:
+        return False
+    return rank(severity) > SEVERITIES.index(floor)
+
+
 def sort_key(severity, id_):
-    rank = SEVERITIES.index(severity) if severity in SEVERITIES else len(SEVERITIES)
     prefix, number = id_.split("-")
-    return rank, prefix, int(number)
+    return rank(severity), prefix, int(number)
 
 
 class Table:
@@ -755,10 +775,11 @@ class Fixes(Table):
     def entry(self, row):
         return self.entries.setdefault(row.anchor(), [row.heading()])
 
-    def extend(self, validation, auto):
+    def extend(self, validation, auto, floor):
         for vrow in validation.rows:
             ids = split_ids(vrow.cells["id"])
-            if vrow.cells["verdict"] == "open" or any(id_ in self.row_of for id_ in ids):
+            if (vrow.cells["verdict"] == "open" or any(id_ in self.row_of for id_ in ids)
+                    or below_floor(vrow.cells["severity"], floor)):
                 continue
             letter = recommended_letter(validation.value(ids[0], "Recommend"))
             status, letter = first_status(vrow, auto, letter)
@@ -1083,9 +1104,30 @@ def run_validate(folder, args):
     sys.exit(code)
 
 
+def fix_options(args):
+    """Returns the --auto flag and the --min-sev floor, or None, from the arguments of fix."""
+    auto = False
+    floor = None
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--auto" and not auto:
+            auto = True
+        elif arg == "--min-sev" and floor is None:
+            names = ", ".join(SEVERITIES[:-1]) + f", or {SEVERITIES[-1]}"
+            if not rest:
+                die(f"--min-sev needs a severity: {names}.", 2)
+            floor = rest.pop(0)
+            if floor not in SEVERITIES:
+                die(f"'{floor}' is not a severity. Pass {names} to --min-sev, "
+                    "spelled exactly.", 2)
+        else:
+            usage()
+    return auto, floor
+
+
 def run_fix(folder, args):
-    if args not in ([], ["--auto"]):
-        usage()
+    auto, floor = fix_options(args)
     report = Report(folder)
     validation = Validation(folder)
     if validation.raw is None:
@@ -1100,7 +1142,7 @@ def run_fix(folder, args):
             "Run validate-review on this review directory, then run fix again.")
     check_ancestry(report.target())
     fixes = Fixes(folder)
-    fixes.extend(validation, bool(args))
+    fixes.extend(validation, auto, floor)
     returns = make_returns(folder)
     fixes.save()
     print(f"RETURNS={returns}")
@@ -1263,10 +1305,10 @@ def render_status(folder):
     others = [issue for issue in issues if not issue.needs_you]
     if any(issue.row is None or issue.row.cells["verdict"] == "open" for issue in issues):
         stage = "validating"
-    elif fixes.raw is None or any(issue.fixes_row is None for issue in issues):
-        stage = "validated"
     elif any(row.cells["status"] in ("queued", "in-progress") for row in fixes.rows):
         stage = "fixing"
+    elif fixes.raw is None or any(issue.fixes_row is None for issue in issues):
+        stage = "validated"
     elif needs:
         stage = "waiting"
     else:

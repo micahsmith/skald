@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Usage: probe_check.py <log> <child-status>
+"""Usage: probe_check.py <log> <child-status> <worktree>
 Reads the stream-json <log> of the probe child and checks what probe.sh promises. Prints one
 SKILL: line per required skill and exits 0, or prints one REASON: line per cause and exits 1.
 """
@@ -8,12 +8,12 @@ import json
 import os
 import sys
 
-# Importing run.py would otherwise leave a __pycache__ in the skill folder.
+# Importing flow.py would otherwise leave a __pycache__ in the skill folder.
 sys.dont_write_bytecode = True
 
-from run import SKILLS
+from flow import SKILLS
 
-log, child_status = sys.argv[1], int(sys.argv[2])
+log, child_status, worktree = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 logs = os.path.dirname(log)
 reasons = []
 events = []
@@ -53,6 +53,37 @@ for skill in SKILLS if init is not None else ():
         reasons.append("the child lacks the %s skill. Install it where a session in the worktree "
                        "loads it." % skill)
 
+# --min-sev marks review skills new enough for the shared loop's prompts; older ones reject it. The
+# init event lists no argument hints, so the check reads each prefixed skill's SKILL.md under its
+# plugin path. A bare skill has no path in the init event, and the event does not say which copy
+# wins, so the check reads both the worktree's copy and the user's copy, and skips a copy that does
+# not exist.
+plugin_paths = {}
+for plugin in (init or {}).get("plugins") or []:
+    if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):
+        plugin_paths[plugin["name"]] = plugin["path"]
+config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+for name in found:
+    prefix, _, skill = name.rpartition(":")
+    if skill not in ("deep-review", "fix-review"):
+        continue
+    if prefix:
+        roots = [plugin_paths[prefix]] if prefix in plugin_paths else []
+    else:
+        roots = [os.path.join(worktree, ".claude"), config_dir]
+    for root in roots:
+        try:
+            with open(os.path.join(root, "skills", skill, "SKILL.md"),
+                      encoding="utf-8", errors="replace") as handle:
+                hint = next((text for text in handle if text.startswith("argument-hint:")), None)
+        except OSError:
+            continue
+        if hint and "--min-sev" not in hint:
+            reasons.append("the child's %s skill is outdated: its argument hint lacks --min-sev, "
+                           "which the run's review prompts pass. Install the same version of every "
+                           "review skill." % name)
+            break
+
 try:
     with open(os.path.join(logs, "probe-token.txt"), encoding="utf-8") as handle:
         token = handle.read().strip()
@@ -85,9 +116,12 @@ for denial in (results[-1].get("permission_denials") or []) if results else []:
     reasons.append("the settings denied the child the %s tool." % tool)
 
 if reasons:
-    reasons.append("Check the permissions and additionalDirectories settings that a session in the "
-                   "worktree loads. The git-ignored .claude/settings.local.json is absent from the "
-                   "worktree, so its rules do not apply there.")
+    hint = ("Check the permissions and additionalDirectories settings that a session in the "
+            "worktree loads.")
+    if not os.path.exists(os.path.join(worktree, ".claude", "settings.local.json")):
+        hint += (" The git-ignored .claude/settings.local.json is absent from the worktree, so "
+                 "its rules do not apply there.")
+    reasons.append(hint)
     for reason in reasons:
         print("REASON: " + reason)
     sys.exit(1)

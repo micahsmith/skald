@@ -1,6 +1,6 @@
 ---
-name: implement
-description: Runs a tiered plan on a new branch in a worktree, with blind tests and a review of each stream of each tier, and resumes a stopped or interrupted run.
+name: implement-flow
+description: Runs a tiered plan on a new branch in a worktree, with blind tests and a review of each tier, and resumes a stopped or interrupted run.
 argument-hint: "<plan> [--branch <name>]"
 disable-model-invocation: true
 ---
@@ -38,8 +38,8 @@ The argument is a plan file, or the index file of a split plan. Its name has the
 `plan-<date>.md`. The run log is `run-<date>.md` in the work directory, with the same date.
 
 Before the first command, tell the user: if this session ends while a child session runs, they
-MUST stop that child before they run `/implement` again, because a rerun starts a second child on
-the same review directory.
+MUST stop that child before they run `/implement-flow` again, because a rerun starts a second child
+on the same review directory.
 
 - **A run log exists.** Run `python3 scripts/run.py resume <run-log>`, then go to "The Loop". When
   a check of `resume` fails, it exits 1 and prints the stop lines that `next` prints for
@@ -53,9 +53,9 @@ the same review directory.
   ```
 
   `init` checks the plan with `check-plan.py`. It checks that the plan's start branch exists, that
-  the new branch does not, that the branch name, plan path, and spec path hold only letters, digits,
-  and `. / _ @ + -` (so the shell cannot expand them in a child prompt), and that `<work-dir>/worktree/` does not exist. It changes nothing until
-  every check passes. Then it creates the branch in the worktree `<work-dir>/worktree/`, from the
+  the new branch does not, that the branch name, plan path, and spec path hold no text that the shell
+  could expand in a child prompt (a refusal names the allowed characters), and that
+  `<work-dir>/worktree/` does not exist. It changes nothing until every check passes. Then it creates the branch in the worktree `<work-dir>/worktree/`, from the
   start branch's commit, and writes the run log. It prints `RUN_LOG=<run-log>`.
 
 Every new run starts with three steps:

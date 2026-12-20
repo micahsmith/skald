@@ -1,7 +1,7 @@
 ---
 name: deep-review
 description: Runs a read-only deep review of a branch with six focuses (security and privacy, performance, logic, compatibility, design, style) and writes a consolidated report.
-argument-hint: "[target] [base] [--work-dir DIR] [--spec FILE] [--plan FILE] [--label LABEL] — base defaults to the project's base branch, else `main`/`master`"
+argument-hint: "[target] [base] [--work-dir DIR] [--spec FILE] [--plan FILE] [--base DIR] [--label LABEL] [--min-sev SEVERITY] — base defaults to the project's base branch, else `main`/`master`"
 disable-model-invocation: true
 ---
 
@@ -28,7 +28,12 @@ script as the same flag:
 - `--work-dir <dir>`: the folder that holds the spec, the plan, and the reviews of the work.
 - `--spec <file>` and `--plan <file>`: the spec and the plan of the change. Pass `--spec none` when
   the change has no spec, so that the script does not look for one.
+- `--base <dir>`: the folder that holds the reviews folder, when there is no work directory.
+  `--base` always names a folder, never a branch. Pass the base branch to the prep script only as
+  the positional `BASE`.
 - `--label <label>`: the name of the review directory after its number.
+- `--min-sev <severity>`: the floor, which is `Blocking`, `Major`, `Suggestion`, or `Style`. The
+  review reports only the issues at or above the floor.
 
 Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is offline.
 
@@ -36,8 +41,9 @@ Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is 
 
 ### 1. Prepare
 
-The prep script creates the review directory under the work directory, spec, or plan that the
-caller gave. If the caller gave none of them, pass `--base` with the first of these that exists:
+The prep script creates the review directory under the work directory, spec, plan, or `--base`
+folder that the caller gave. If the caller gave none of them, pass `--base` with the first of these
+that exists:
 
 1. **Reviews Directory.** A directory conventionally used for reviews (`reviews/` or similar).
 2. **Scratch Directory.** An existing scratch directory at the repository root (`tmp/`, `temp/`,
@@ -50,7 +56,7 @@ Run the prep script with the resolved references and options:
 
 ```sh
 bash scripts/prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE] \
-  [--plan FILE] [--base DIR] [TARGET] [BASE]
+  [--plan FILE] [--base DIR] [--min-sev SEVERITY] [TARGET] [BASE]
 ```
 
 The script prints the values that later steps use: `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`,
@@ -78,6 +84,7 @@ same context and its own focus:
 - `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`, `DIFF_CMD`, the diffstat, and the changed-file list.
 - `SPEC_PATH` and `PLAN_PATH`, the spec and the plan of the change, each when it is not `none`.
 - The first pass summary from step 2.
+- The floor, when the caller gave one.
 - The issue format and its focus.
 - The drop rule and the "Considered, Not Reported" table format, both as written below.
 
@@ -187,10 +194,13 @@ candidate out of its issues for only these reasons:
   reviewers that apply the scenario rule MAY use this reason.
 - **Accepted by intent.** A spec, plan, or ticket that the reviewer read accepts this exact
   behavior. The reviewer MUST cite the document and the section.
+- **Below floor.** The candidate's severity ranks below the floor. The ranks are Blocking, Major,
+  Suggestion, then Style. Under a floor, a reviewer MUST drop every such candidate.
 
 Any other doubt lowers the severity or the confidence of the issue. Such a doubt MUST NOT remove the
 issue. Examples are "no current caller triggers it", "the cost is small", and "an earlier decision
-seems related". The reviewer MUST state the doubt in the Confidence Note.
+seems related". The reviewer MUST state the doubt in the Confidence Note. The one exception is a
+floor: a doubt that lowers the severity below the floor drops the candidate as `Below floor`.
 
 Every reviewer MUST end its report with a "Considered, Not Reported" section. The section holds one
 table row per dropped candidate:
@@ -201,9 +211,9 @@ table row per dropped candidate:
 | `path/to/file.js:120` | One sentence that states the candidate | False | The evidence that the claim is false |
 ```
 
-`Reason` is `False`, `No scenario`, or `Accepted by intent`. For `Accepted by intent`, `Detail`
-cites the document and the section. A reviewer that dropped no candidate writes "None." under the
-heading.
+`Reason` is `False`, `No scenario`, `Accepted by intent`, or `Below floor`.
+For `Accepted by intent`, `Detail` cites the document and the section. A reviewer that dropped no
+candidate writes "None." under the heading.
 
 ### 4. Consolidated Report
 
@@ -293,5 +303,5 @@ The final report MUST use this format:
    severity per focus followed by the list of blocking issues.
 4. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
    its ID and focus tag.
-5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason: `Accepted by
-   intent` first, then `No scenario`, then `False`.
+5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason:
+   `Accepted by intent` first, then `No scenario`, then `False`, then `Below floor`.

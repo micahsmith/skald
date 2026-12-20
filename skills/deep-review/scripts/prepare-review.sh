@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Usage: prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE]
-#                          [--plan FILE] [--base DIR] [TARGET] [BASE]
+#                          [--plan FILE] [--base DIR] [--min-sev SEVERITY] [TARGET] [BASE]
 #   TARGET     Branch/ref under review. Defaults to the current branch (HEAD).
 #   BASE       Branch/ref to compare against. Defaults to the first existing
 #              of: main, master (local, then origin/*). The skill passes the
@@ -19,6 +19,8 @@ set -euo pipefail
 #              work directory. --spec none means the change has no spec, so the
 #              script looks for none.
 #   --base     Base directory when there is no work directory.
+#   --min-sev  Floor of the review: Blocking, Major, Suggestion, or Style. The
+#              report header names it.
 #
 # The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
 # when the base is named reviews. The base is the work directory, else --base.
@@ -41,12 +43,14 @@ SPEC_ARG=""
 NO_SPEC=0
 PLAN_ARG=""
 BASE_DIR_ARG=""
+FLOOR=""
+FLOOR_GIVEN=0
 positional=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --no-fetch) FETCH=0 ;;
     --fetch) FETCH=1 ;;
-    --label|--work-dir|--spec|--plan|--base)
+    --label|--work-dir|--spec|--plan|--base|--min-sev)
       [ "$#" -ge 2 ] || die "$1 needs a value" "Pass it as $1 <value>"
       case "$1" in
         --label) LABEL="$2"; LABEL_GIVEN=1 ;;
@@ -54,6 +58,7 @@ while [ "$#" -gt 0 ]; do
         --spec) SPEC_ARG="$2" ;;
         --plan) PLAN_ARG="$2" ;;
         --base) BASE_DIR_ARG="$2" ;;
+        --min-sev) FLOOR="$2"; FLOOR_GIVEN=1 ;;
       esac
       shift ;;
     --*) die "unknown option '$1'" "Pass only the options that the usage in prepare-review.sh lists" ;;
@@ -77,6 +82,17 @@ if [ "$LABEL_GIVEN" -eq 1 ]; then
   case "$LABEL" in
     ''|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*)
       die "label '$LABEL' is invalid" "Use only a-z, 0-9, and - in a label" ;;
+  esac
+fi
+
+if [ "$FLOOR_GIVEN" -eq 1 ]; then
+  # Severities rank Blocking, Major, Suggestion, Style. SEVERITIES in
+  # skills/validate-review/scripts/triage.py and SEVERITIES and BELOW_MAJOR in
+  # shared-scripts/flow.py copy this ranking, so the copies MUST change together.
+  case "$FLOOR" in
+    Blocking|Major|Suggestion|Style) ;;
+    *) die "floor '$FLOOR' is not a severity" \
+         "Pass Blocking, Major, Suggestion, or Style to --min-sev, spelled exactly" ;;
   esac
 fi
 
@@ -237,10 +253,11 @@ header_path() {
 # stacked on another branch, that branch is listed first, and a review against BASE also
 # covers its changes.
 STACK_PARENTS="$(
-  git for-each-ref --format='%(refname:short)' --merged="$TARGET" --no-merged="$BASE" refs/heads |
-    while IFS= read -r b; do
-      [ "$(git rev-parse "$b")" = "$TARGET_SHA" ] && continue
-      printf '%s %s\n' "$(git rev-list --count "$b..$TARGET")" "$b"
+  git for-each-ref --format='%(objectname) %(refname:short)' --merged="$TARGET" \
+    --no-merged="$BASE" refs/heads |
+    while IFS=' ' read -r sha b; do
+      [ "$sha" = "$TARGET_SHA" ] && continue
+      printf '%s %s\n' "$(git rev-list --count "$b..$TARGET" --)" "$b"
     done | sort -n | awk '{print $2}' | paste -s -d ' ' -
 )"
 
@@ -274,9 +291,9 @@ echo "REVIEW_DIR=$REVIEW_DIR"
 echo "SPEC_PATH=$SPEC_PATH"
 echo "PLAN_PATH=$PLAN_PATH"
 echo "=== diffstat ==="
-git diff --stat "$MERGE_BASE" "$TARGET"
+git diff --stat "$MERGE_BASE" "$TARGET" --
 echo "=== changed files (name-status) ==="
-git diff --name-status "$MERGE_BASE" "$TARGET"
+git diff --name-status "$MERGE_BASE" "$TARGET" --
 echo "=== report header ==="
 echo "# Review: $LABEL"
 echo
@@ -285,4 +302,5 @@ echo "- **Target:** \`$TARGET_NAME\` at \`$TARGET_SHORT\`"
 echo "- **Base:** \`$BASE\` (merge-base \`$(git rev-parse --short=7 "$MERGE_BASE")\`)"
 echo "- **Spec:** $(header_path "$SPEC_PATH")"
 echo "- **Plan:** $(header_path "$PLAN_PATH")"
+[ -z "$FLOOR" ] || echo "- **Floor:** $FLOOR"
 echo "=== end prep ==="
