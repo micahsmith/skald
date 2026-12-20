@@ -305,10 +305,12 @@ test_no_test_imports_a_run_script_or_the_shared_module() {
   assert_eq '' "$(code_lines "$pattern")"
 }
 
-# BSD sed reads the script of `sed -i` as the backup suffix. The pattern is built from pieces, so that this test does not
-# match itself.
+# BSD sed reads the script of `sed -i` as the backup suffix. The pattern is built from pieces, so
+# that this test does not match itself.
 test_no_test_edits_a_file_with_sed_dash_i() {
-  local pattern='(^|[^[:alnum:]_])se''d[[:space:]]+(-[[:alnum:]]+[[:space:]]+)*-i'
-  assert_eq 2 "$(printf '%s\n' "se""d -i s/a/b/ f" "x; se""d -n -i s/a/b/ f" "rewrite f se""d s/a/b/" | grep -c -E -e "$pattern")"
+  local pattern='(^|[^[:alnum:]_])se''d([[:space:]]+[^|;&]*)?[[:space:]](-[[:alnum:]]*i|--in-place)'
+  assert_eq 7 "$(printf '%s\n' "se""d -i s/a/b/ f" "x; se""d -n -i s/a/b/ f" "se""d -Ei s/a/b/ f" "se""d -e s/a/b/ -i f" \
+    "se""d --in-place s/a/b/ f" "se""d --in-place=.bak s/a/b/ f" "se""d -i.bak s/a/b/ f" | grep -c -E -e "$pattern")"
+  assert_eq 0 "$(printf '%s\n' "rewrite f se""d s/a/b/" "se""d -n 1p f | grep -i x" | grep -c -E -e "$pattern")"
   assert_eq '' "$(code_lines "$pattern")"
 }

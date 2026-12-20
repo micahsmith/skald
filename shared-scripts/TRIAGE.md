@@ -29,8 +29,9 @@ use these:
 
 ## Method
 
-1. For each failure, find the test and its plan test. A test names its plan test ID, such as `T2`.
-   A case marked `added` extends the plan test or criterion that it cites. Find a plan test in
+1. For each failure, find the test and its plan test. A test names its plan test as `<plan file name> T<n>`,
+   such as `plan-2026-12-15.md T2`. A tag that names a plan file other than `PLAN_FILE` or its tier
+   files marks an existing test from an earlier run. A case marked `added` extends the plan test or criterion that it cites. Find a plan test in
    `PLAN_FILE`, or in the other tier files of a split plan. When `PLAN_FILE` is `none`, every
    failing test is an existing test, and the cases for new tests and added cases do not apply.
 2. Decide which case holds, and act on it:

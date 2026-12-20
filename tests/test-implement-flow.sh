@@ -184,6 +184,38 @@ test_unsafe_text_in_the_run_log_is_refused_by_later_commands() {
   assert_eq '' "$stdout"
 }
 
+test_unsafe_run_folder_is_refused_without_blaming_the_run_log() {
+  new_run
+  mkdir "$WD/my run"
+  cp "$LOG" "$WD/my run/"
+  run_py next "$WD/my run/$(basename "$LOG")"
+  assert_status 2
+  assert_contains "$stderr" 'run folder'
+  assert_contains "$stderr" 'Move the run'
+  assert_eq '' "$stdout"
+}
+
+# The start commit and the Commit cells reach RANGE and review prompts, so they must be hex hashes.
+test_non_hash_start_in_the_run_log_is_refused_by_later_commands() {
+  new_run
+  rewrite "$LOG" sed 's|, from `\([^`]*\)` at `[0-9a-f]*`$|, from `\1` at `abc --spec /o/s.md`|'
+  run_py next "$LOG"
+  assert_status 2
+  assert_contains "$stderr" 'Branch line'
+  assert_eq '' "$stdout"
+}
+
+test_non_hash_commit_cell_in_the_run_log_is_refused_by_later_commands() {
+  new_run
+  rewrite "$LOG" sed '/Commit | Detail/{n;a\
+| probe | 1 | done | $(id) | x |
+}'
+  run_py next "$LOG"
+  assert_status 2
+  assert_contains "$stderr" 'Commit cell'
+  assert_eq '' "$stdout"
+}
+
 test_init_refuses_an_existing_branch() {
   new_repo
   git branch feature/wordstats

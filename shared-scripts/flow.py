@@ -54,7 +54,8 @@ SAFE_PUNCTUATION = "./_@+-"
 SAFE_PROMPT_TEXT = re.compile(r"^[\w" + re.escape(SAFE_PUNCTUATION) + r"]+\Z")
 # A prompt word may also carry a plugin prefix, as in code-skillset:deep-review. A colon is literal
 # inside the double-quoted PROMPT of a child row.
-SAFE_PROMPT_WORD = re.compile(r"^[\w" + re.escape(SAFE_PUNCTUATION + ":") + r"]+\Z")
+WORD_PUNCTUATION = SAFE_PUNCTUATION + ":"
+SAFE_PROMPT_WORD = re.compile(r"^[\w" + re.escape(WORD_PUNCTUATION) + r"]+\Z")
 
 
 def prompt_rule(punctuation):
@@ -69,7 +70,7 @@ SAFE_PROMPT_RULE = prompt_rule(SAFE_PUNCTUATION)
 RERUN = ("red", "deviation")
 # The results that record takes for each KIND, and the keys that each result's details MUST hold.
 # A flow adds its own kinds. A probe's ok needs one SKILL line per name in SKILLS, which
-# missing_lines checks. record writes done as ok or failed, after the step's verify.
+# check_record checks. record writes done as ok or failed, after the step's verify.
 RESULTS = {
     "probe": {"ok": (), "failed": ("REASON",)},
     "find-tests": {"ok": ("SUITE", "SUBSET"), "failed": ("REASON",)},
@@ -184,6 +185,15 @@ def unsafe_text_message(what, value, punctuation=SAFE_PUNCTUATION, remedy="Renam
     """Returns the message that refuses a value that SAFE_PROMPT_TEXT rejects. A caller that
     checks a wider pattern passes that pattern's punctuation."""
     return f"the {what} {value} holds {prompt_rule(punctuation)}. {remedy}"
+
+
+def check_log_values(log_path, pairs, command):
+    """Refuses a run log that holds a value SAFE_PROMPT_TEXT rejects. pairs holds (name, value)
+    tuples, and a falsy value is skipped. command is the run.py command that wrote the value."""
+    for what, value in pairs:
+        if value and not SAFE_PROMPT_TEXT.match(value):
+            fail(f"the run log {log_path} holds a {what} with {SAFE_PROMPT_RULE}. "
+                 f"Restore the value that run.py {command} wrote.")
 
 
 def reviews_folder(folder):
@@ -400,6 +410,9 @@ def read_log(path, prefix, order):
         cells = split_row(line.rstrip())
         if len(cells) >= 5 and cells[1].strip().isdigit():
             step, attempt, result, commit = (cell.strip() for cell in cells[:4])
+            if commit and not re.fullmatch(r"[0-9a-f]+", commit):
+                fail(f"the run log {path} holds a Commit cell that is not a commit hash. Restore "
+                     "the value that run.py wrote.")
             detail = unescape(unpad("|".join(cells[4:])))
             rows.append(Row(step, int(attempt), result, commit, detail))
     hashes = None
@@ -512,8 +525,11 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
     """Yields the fix child of the review directory folder of label, its review tests, its commit,
     and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
     user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
-    floor, a severity or None. With no floor, the fix child also fails its check while the
-    Statuses: line of triage.py summary counts a validated issue. A passing gate records the
+    floor, a severity or None, so those issues stay validated and a pass with a floor cannot
+    require none. With a floor, the check catches a fix child that never ran only when folder has
+    no fixes.md before the child, because the Statuses: line of triage.py summary appears only once
+    fixes.md exists. With no floor, the fix child also fails its check while that line counts a
+    validated issue. A passing gate records the
     validated issues of the directory in a VALIDATED line and whether fixes.md has a fixed Major
     row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that made a
     commit, in order."""
@@ -555,7 +571,7 @@ def commit_step(ident, message):
 def child_step(run, ident, prompt, verify):
     for word in prompt.split(" "):
         if not SAFE_PROMPT_WORD.match(word):
-            fail(unsafe_text_message("child prompt word", word, SAFE_PUNCTUATION + ":"))
+            fail(unsafe_text_message("child prompt word", word, WORD_PUNCTUATION))
     return Step(ident, "child", [
         ("PROMPT", prompt), ("LOG", log_file(run, ident + ".json"))], verify=verify)
 
@@ -1031,10 +1047,6 @@ def command_next(run_class, log_path):
         return 0
     if len(run.log.rows) > count:
         run.log.write()
-    if found.kind == "child":
-        for word in dict(found.keys)["PROMPT"].split(" "):
-            if not SAFE_PROMPT_TEXT.match(word.replace(":", "")):
-                fail(unsafe_text_message("child prompt word", word))
     keys = [("STEP", found.ident), ("KIND", found.kind), ("ATTEMPT", str(found.attempt)),
             ("WORK_DIR", run.work_dir), ("WORKTREE", run.tree), ("SPEC", run.spec or "none"),
             ("SUBSET", run.subset)] + found.keys
@@ -1045,11 +1057,7 @@ def command_next(run_class, log_path):
 
 def missing_lines(run, kind, result, detail):
     keys = [key for key, _ in detail_pairs(detail)]
-    missing = [f"a {key} line" for key in run.RESULTS[kind][result] if key not in keys]
-    if kind == "probe" and result == "ok":
-        names = skill_names([value for key, value in detail_pairs(detail) if key == "SKILL"])
-        missing += [f"a SKILL line for {skill}" for skill, name in zip(SKILLS, names) if not name]
-    return missing
+    return [f"a {key} line" for key in run.RESULTS[kind][result] if key not in keys]
 
 
 def check_step(run, step_id):
@@ -1079,14 +1087,17 @@ def check_record(run, step_id, result, detail):
     if result not in run.RESULTS[found.kind]:
         raise Refused(f"a {found.kind} step takes {' or '.join(run.RESULTS[found.kind])}")
     missing = missing_lines(run, found.kind, result, detail)
+    probed = found.kind == "probe" and result == "ok"
+    if probed:
+        names = skill_names([value for key, value in detail_pairs(detail) if key == "SKILL"])
+        missing += [f"a SKILL line for {skill}" for skill, name in zip(SKILLS, names) if not name]
     if missing:
         raise Refused(f"the details lack {', '.join(missing)}")
-    if found.kind == "probe" and result == "ok":
-        names = skill_names([value for key, value in detail_pairs(detail) if key == "SKILL"])
+    if probed:
         for name in names:
             if not SAFE_PROMPT_WORD.match(name):
-                raise Refused(f"the skill name {name} holds characters that a prompt cannot "
-                              "carry. Disable the plugin that provides this skill")
+                raise Refused(unsafe_text_message("skill name", ascii(name)[:80], WORD_PUNCTUATION,
+                                                  remedy="Disable the plugin that provides this skill"))
     return found
 
 

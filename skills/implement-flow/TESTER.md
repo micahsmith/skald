@@ -32,11 +32,11 @@ Your prompt holds the lines that `run.py next` printed. You use these:
 
 1. Read the tier's tests in `PLAN_FILE` whose **Kind.** is `automated`.
 2. Write one test for each. In a comment or docstring of each test, write its plan test ID as the
-   plan writes it, after the file name of `PLAN_FILE`, such as `# plan-2026-12-15.md T2`, because a
-   test name may change the ID's case. Use the fixture that the
-   entry's **Setup.** names.
+   plan writes it, because a test name may change the ID's case. Put the file name of `PLAN_FILE`
+   before the ID, such as `# plan-2026-11-04.md T2`. Use the fixture that the entry's **Setup.**
+   names.
 3. You MAY add cases. Mark each added case `added`, and cite the plan test or criterion it extends,
-   as in `added: extends plan-2026-12-15.md T2`.
+   as in `added: extends plan-2027-02-19.md T5`.
 4. Run the tests you wrote with one command in the `SUBSET` form. Fix errors in the test files
    themselves, such as a wrong import path, up to three runs in all. You MUST NOT change what a
    test expects to make it pass. Return `done`, and the coordinator handles a red result.

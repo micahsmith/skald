@@ -37,7 +37,7 @@ USAGE = """Usage:
   run.py batch <run-log>"""
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 PLAN_NAME = re.compile(r"^plan-(\d{4}-\d{2}-\d{2})\.md$")
-BRANCH_LINE = re.compile(r"^`([^`]+)` in `worktree/`, from `[^`]*` at `([^`]+)`$")
+BRANCH_LINE = re.compile(r"^`([^`]+)` in `worktree/`, from `[^`]*` at `([0-9a-f]+)`$")
 WHOLE_SUITE = ("baseline", "suite", "final-suite")
 ROUNDS = tuple(f"final-r{number}" for number in range(1, flow.FINAL_ROUNDS + 1))
 CHECK = "final-check"
@@ -69,6 +69,9 @@ class Run(flow.Run):
         if self.log.hashes is None:
             self.log.hashes = []
         self.work_dir = self.log_dir
+        if not flow.SAFE_PROMPT_TEXT.match(self.work_dir):
+            fail(f"the run folder {self.work_dir} holds {flow.SAFE_PROMPT_RULE}. "
+                 "Move the run to a path made of safe characters.")
         self.tree = os.path.join(self.work_dir, "worktree")
         self.reviews = flow.reviews_folder(self.work_dir)
         self.plan_path = os.path.join(self.work_dir, link_target(self.log, "Plan"))
@@ -80,11 +83,9 @@ class Run(flow.Run):
             fail(f"the run log {log_path} has no Branch line in the form that run.py init writes. "
                  "Restore that line.")
         self.branch, self.start = branch.groups()
-        for what, value in (("branch name", self.branch), ("plan path", self.plan_path),
-                            ("spec path", self.spec)):
-            if value and not flow.SAFE_PROMPT_TEXT.match(value):
-                fail(f"the run log {log_path} holds a {what} with {flow.SAFE_PROMPT_RULE}. "
-                     "Restore the value that run.py init wrote.")
+        flow.check_log_values(log_path, (("branch name", self.branch),
+                                         ("plan path", self.plan_path),
+                                         ("spec path", self.spec)), "init")
 
     @functools.cached_property
     def plan(self):

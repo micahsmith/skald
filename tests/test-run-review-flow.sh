@@ -456,12 +456,33 @@ test_unsafe_skill_name_from_the_probe_is_refused_by_record() {
     assert_status 1
     assert_contains "$stdout" 'Disable the plugin'
   done
-  run_py next "$LOG"
-  assert_status 0
-  assert_eq probe "$(key STEP)"
+  rec ok "SKILL: $(printf 'p\033[2Jq'):deep-review" 'SKILL: code-skillset:validate-review' \
+    'SKILL: code-skillset:fix-review'
+  assert_status 1
+  assert_contains "$stdout" '\x1b[2Jq'
+  next_step
+  assert_eq probe "$STEP"
   rec ok 'SKILL: code-skillset:deep-review' 'SKILL: code-skillset:validate-review' \
     'SKILL: code-skillset:fix-review'
   assert_status 0
+}
+
+# A run log recorded earlier, or edited by hand, skips the check in record, so next refuses the name.
+test_unsafe_skill_name_in_a_probe_row_of_the_log_is_refused_by_next() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  next_step
+  assert_eq probe "$STEP"
+  rec ok 'SKILL: code-skillset:deep-review' 'SKILL: code-skillset:validate-review' \
+    'SKILL: code-skillset:fix-review'
+  assert_status 0
+  rewrite "$LOG" sed 's|code-skillset:deep-review|p";x;":deep-review|'
+  grep -q 'p";x;"' "$LOG" || fail "the probe row of the log was not edited"
+  run_py next "$LOG"
+  assert_status 2
+  assert_one_error
+  assert_contains "$stderr" 'child prompt word'
+  assert_eq '' "$stdout"
 }
 
 test_deleted_worktree_of_the_target_branch_is_refused_with_the_prune_remedy() {
@@ -778,17 +799,35 @@ test_config_files_on_the_target_warn() {
   ln -s cfg .claude
   printf 'h\n' > sub/.Claude/settings.json
   printf 'c\n' > Claude.md
-  printf 'c\n' > sub/.mcp.jſon
+  # U+017F casefolds to s, which lower() misses. The warning shows it escaped.
+  local long_s=$'\xc5\xbf'
+  printf 'c\n' > "sub/.mcp.j${long_s}on"
   git add -A
   git commit -q -m 'Add symlink and case variants'
   git checkout -q main
   try_start feature/y --work-dir "$PROJ/scratch/c"
   assert_status 0
   warning=$(grep '^WARNING:' <<< "$stderr")
-  assert_contains "$warning" '`.claude`'
+  assert_contains "$warning" '.claude'
   assert_contains "$warning" 'sub/.Claude/settings.json'
   assert_contains "$warning" 'Claude.md'
-  assert_contains "$warning" 'sub/.mcp.jſon'
+  assert_contains "$warning" 'sub/.mcp.j\u017fon'
+}
+
+test_config_warning_escapes_hostile_names() {
+  new_repo
+  git checkout -q -b feature/z main
+  mkdir -p .claude
+  printf 'h\n' > ".claude/x"$'\n'"WARNING: fake"
+  printf 'h\n' > ".claude/y"$'\377'
+  git add -A
+  git commit -q -m 'Add hostile names'
+  git checkout -q main
+  try_start feature/z --work-dir "$PROJ/scratch/d"
+  assert_status 0
+  assert_eq 1 "$(grep -c '^WARNING:' <<< "$stderr")"
+  assert_contains "$stderr" '\n'
+  assert_contains "$stderr" '\udcff'
 }
 
 test_a_failed_config_check_warns() {

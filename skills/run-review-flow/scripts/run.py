@@ -22,6 +22,7 @@ import functools
 import os
 import re
 import shutil
+import subprocess
 
 import flow
 from flow import Log, Refused, Row, Step, fail, git, git_or_fail, resume_stop
@@ -86,10 +87,7 @@ class Run(flow.Run):
                    ("folder path", self.work_dir), ("label", self.label)]
         if place:
             checked.append(("tree path", self.tree))
-        for what, value in checked:
-            if not flow.SAFE_PROMPT_TEXT.match(value):
-                fail(f"the run log {log_path} holds a {what} with {flow.SAFE_PROMPT_RULE}. "
-                     "Restore the value that run.py start wrote.")
+        flow.check_log_values(log_path, checked, "start")
         self.reviews = os.path.dirname(self.log_dir)
         self.rounds = [f"{self.label}-r{number}" for number in range(1, flow.FINAL_ROUNDS + 1)]
         self.check_label = self.label + "-check"
@@ -542,7 +540,8 @@ def check_new(cwd, repository, name, ref, base, trees, reviews, *, given, fix):
 def warn_on_config(repository, merge_base, commit):
     """Warns when the diff from merge_base to commit touches files that Claude Code loads from the
     working folder. Warns instead that the check could not run when git diff fails."""
-    diff = git(repository, "diff", "--name-only", "-z", merge_base, commit)
+    diff = subprocess.run(("git", "-C", repository, "diff", "--name-only", "-z", merge_base, commit),
+                          capture_output=True, text=True, errors="surrogateescape")
     if diff.returncode != 0:
         sys.stderr.write("WARNING: the configuration check could not run, because git diff failed: "
                          f"{' '.join(diff.stderr.split())}. Child sessions load the target's "
@@ -553,7 +552,7 @@ def warn_on_config(repository, merge_base, commit):
         or path.rsplit("/", 1)[-1].casefold() in ("claude.md", "claude.local.md", ".mcp.json"))]
     if touched:
         sys.stderr.write("WARNING: the target changes Claude Code configuration files, "
-                         f"{', '.join(f'`{path}`' for path in touched)}. Child sessions load "
+                         f"{', '.join(ascii(path) for path in touched)}. Child sessions load "
                          "them from the run's tree without a trust check\n")
 
 
