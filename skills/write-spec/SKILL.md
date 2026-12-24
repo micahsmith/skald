@@ -83,6 +83,8 @@ Before the final report, scan the draft and fix problems inline:
 - Vague requirements.
 - Non-observable or non-binary acceptance criteria.
 - Requirements without at least one acceptance criterion.
-- Contradictions between sections.
+
+<!-- shared: consistency-check -->
+<!-- end shared -->
 
 The user will review the file conversationally.

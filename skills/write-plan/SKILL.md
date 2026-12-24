@@ -172,6 +172,9 @@ answer each question yes or no, and fix every "no":
 5. Does each Interfaces field agree with the spec?
 6. Is the plan free of placeholders and TODOs?
 
+<!-- shared: consistency-check -->
+<!-- end shared -->
+
 The user will review the file conversationally.
 
 ## Tests
