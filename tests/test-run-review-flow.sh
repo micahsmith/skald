@@ -634,6 +634,44 @@ test_review_only_batch() {
   fi
 }
 
+test_batch_totals_the_cost_of_every_child_attempt() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  drive_to feature-x-r1-review
+  write_child_log '{"total_cost_usd": 1.25}'
+  rec done
+  assert_eq RESULT=failed "$stdout"
+  next_step
+  write_child_log '{"total_cost_usd": 2.5}'
+  advance
+  next_step
+  write_child_log ''
+  advance
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq "$(printf '%s\n' '- review: $3.75, 2 sessions' \
+    '- validate: $0.00, 1 session, 1 without a cost' \
+    '- total: $3.75, 3 sessions, 1 without a cost')" \
+    "$(section 'Child Session Costs' | sed '/^$/d')"
+}
+
+test_unusable_child_costs_are_recorded_as_unknown() {
+  local result
+  new_repo
+  start_run feature/x --work-dir "$W"
+  drive_to feature-x-r1-review
+  save_log
+  for result in '[{"total_cost_usd": 1}]' '{}' '{"total_cost_usd": null}' \
+    '{"total_cost_usd": true}' '{"total_cost_usd": -1}' '{"total_cost_usd": NaN}'; do
+    cp "$SANDBOX/saved-log" "$LOG"
+    write_child_log "$result"
+    rec done
+    assert_status 0
+    assert_contains "$(cat "$LOG")" 'COST: unknown'
+  done
+}
+
 # plan-2026-12-15.md T48
 test_completion_happens_once() {
   new_repo

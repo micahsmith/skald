@@ -105,6 +105,12 @@ fake_review() {
   esac
 }
 
+# Writes $1 to the LOG of the current step, as child.sh does with the child's JSON result.
+write_child_log() {
+  mkdir -p "$(dirname "$(key LOG)")"
+  printf '%s\n' "$1" > "$(key LOG)"
+}
+
 # Calls next_step and advance until STEP is $1, and fails when it meets stopped or done first. When
 # ON_STEP names a function, calls it after each next_step.
 drive_to() {

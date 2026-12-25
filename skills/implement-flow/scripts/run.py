@@ -183,6 +183,7 @@ class Run(flow.Run):
         listed = ": " + ", ".join(agents) if agents else "."
         lines += ["", "### Agent Tests", "", f"{len(agents)} passed{listed}"]
         lines += flow.last_suite_section(self, WHOLE_SUITE)
+        lines += flow.costs_section(self)
         lines += ["", "Nothing was pushed or merged."]
         return "\n".join(lines) + "\n"
 

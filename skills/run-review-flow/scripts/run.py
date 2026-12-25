@@ -172,6 +172,7 @@ class Run(flow.Run):
             lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
                 self, self.check_label, f"on `{self.target}`", checked)
             lines += flow.last_suite_section(self, WHOLE_SUITE)
+        lines += flow.costs_section(self)
         lines += ["", "### Worktree", "", self.worktree_result]
         if fix:
             lines += ["", "Nothing was pushed or merged."]

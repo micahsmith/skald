@@ -745,6 +745,7 @@ test_batch_prints_the_final_batch() {
   done
   assert_word "$stdout" T5
   assert_contains "$stdout" 'final-suite: ok'
+  assert_contains "$stdout" '### Child Session Costs'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
 }
 

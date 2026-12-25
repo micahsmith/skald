@@ -7,6 +7,8 @@ stderr.
 
 import collections
 import functools
+import json
+import math
 import os
 import re
 import subprocess
@@ -576,6 +578,20 @@ def child_step(run, ident, prompt, verify):
         ("PROMPT", prompt), ("LOG", log_file(run, ident + ".json"))], verify=verify)
 
 
+def child_cost(path):
+    """Returns the COST value of the child whose JSON result is at path: its total_cost_usd, or
+    unknown when the file holds no usable cost, as after a child that was killed."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            result = json.load(handle)
+    except (OSError, ValueError):
+        return "unknown"
+    cost = result.get("total_cost_usd") if isinstance(result, dict) else None
+    if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+        return "unknown"
+    return f"{cost:.4f}"
+
+
 def log_file(run, name):
     return os.path.join(run.log_dir, "logs", name)
 
@@ -754,6 +770,28 @@ def last_suite_section(run, steps):
     always belongs to a passed step, because the batch comes only after every step passed."""
     suite = [row for row in run.log.rows if row.step in steps][-1]
     return ["", "### Last Whole-Suite Run", "", f"{suite.step}: ok"]
+
+
+def costs_section(run):
+    """Returns the lines of the batch's Child Session Costs section, from the COST value of every
+    child row, failed attempts included. Costs are grouped by the last word of the step ID, such as
+    review."""
+    costs = {}
+    for row in run.log.rows:
+        for value in row.values("COST"):
+            costs.setdefault(row.step.rsplit("-", 1)[-1], []).append(value)
+    lines = ["", "### Child Session Costs", ""]
+    if not costs:
+        return lines + ["None recorded."]
+
+    def total(values):
+        known = [float(value) for value in values if value != "unknown"]
+        sessions = f"{len(values)} session{'' if len(values) == 1 else 's'}"
+        missing = len(values) - len(known)
+        return f"${sum(known):.2f}, {sessions}" + (f", {missing} without a cost" if missing else "")
+
+    lines += [f"- {kind}: {total(values)}" for kind, values in costs.items()]
+    return lines + [f"- total: {total([value for values in costs.values() for value in values])}"]
 
 
 def final_check_issues(run, label, where, rows=None):
@@ -1115,7 +1153,9 @@ def command_record(run_class, log_path, step_id, result):
     if result == "done":
         added = step.verify()
         row.result = "failed" if added is None else "ok"
-        row.detail = "\n".join(line for line in [detail] + (added or []) if line)
+        # The next attempt of a child overwrites its log, so the row keeps the cost.
+        cost = ["COST: " + child_cost(dict(step.keys)["LOG"])] if step.kind == "child" else []
+        row.detail = "\n".join(line for line in [detail] + (added or []) + cost if line)
     run.log.rows.append(row)
     if step_id == "probe" and result == "ok":
         names = skill_names(row.values("SKILL"))
