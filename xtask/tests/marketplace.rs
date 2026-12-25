@@ -15,7 +15,7 @@ fn marketplace_ref_is_the_dist_branch() {
     assert_eq!(occurrences(&format!("\"ref\": \"{DIST_BRANCH}\"")), 1);
     assert_eq!(
         occurrences(&format!(
-            "\"source\": {{\"source\": \"github\", \"repo\": \"micahsmith/skald\", \"ref\": \"{DIST_BRANCH}\"}}"
+            "\"source\": {{\"source\": \"url\", \"url\": \"https://github.com/micahsmith/skald.git\", \"ref\": \"{DIST_BRANCH}\"}}"
         )),
         1
     );
