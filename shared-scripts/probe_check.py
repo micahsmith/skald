@@ -53,11 +53,12 @@ for skill in SKILLS if init is not None else ():
         reasons.append("the child lacks the %s skill. Install it where a session in the worktree "
                        "loads it." % skill)
 
-# --min-sev marks review skills new enough for the shared loop's prompts; older ones reject it. The
-# init event lists no argument hints, so the check reads each prefixed skill's SKILL.md under its
-# plugin path. A bare skill has no path in the init event, and the event does not say which copy
+# Each option marks a review skill new enough for the shared loop's prompts; older ones reject it.
+# The init event lists no argument hints, so the check reads each prefixed skill's SKILL.md under
+# its plugin path. A bare skill has no path in the init event, and the event does not say which copy
 # wins, so the check reads both the worktree's copy and the user's copy, and skips a copy that does
 # not exist.
+NEWEST_OPTIONS = {"deep-review": "--min-sev", "fix-review": "--leave-choices"}
 plugin_paths = {}
 for plugin in (init or {}).get("plugins") or []:
     if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):
@@ -65,7 +66,8 @@ for plugin in (init or {}).get("plugins") or []:
 config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 for name in found:
     prefix, _, skill = name.rpartition(":")
-    if skill not in ("deep-review", "fix-review"):
+    option = NEWEST_OPTIONS.get(skill)
+    if option is None:
         continue
     if prefix:
         roots = [plugin_paths[prefix]] if prefix in plugin_paths else []
@@ -78,10 +80,10 @@ for name in found:
                 hint = next((text for text in handle if text.startswith("argument-hint:")), None)
         except OSError:
             continue
-        if hint and "--min-sev" not in hint:
-            reasons.append("the child's %s skill is outdated: its argument hint lacks --min-sev, "
+        if hint and option not in hint:
+            reasons.append("the child's %s skill is outdated: its argument hint lacks %s, "
                            "which the run's review prompts pass. Install the same version of every "
-                           "review skill." % name)
+                           "review skill." % (name, option))
             break
 
 try:
