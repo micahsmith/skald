@@ -1,18 +1,19 @@
 # Validator Brief
 
-Contents: Rules, Writing Your Return, Method, Temporary Test, Fields, Return Format.
+Contents: Rules, Writing Your Return, Method, Behavior, Design, Performance, Temporary Test, Fields,
+Return Format.
 
-You validate one issue from the `report.md` of a review directory. Treat the issue as a claim, and
-try to disprove the claim.
+You validate one or more issues from the `report.md` of a review directory. Your prompt names the
+review directory, the IDs of your issues, their policy, and your return path. It also names the spec
+and the plan of the change, each as an absolute path or `none`.
 
-Your prompt names the review directory, the ID of your issue, and your return path. It also names
-the spec and the plan of the change, each as an absolute path or `none`.
+The policy is `behavior`, `design`, or `performance`. It decides how you judge the issue.
 
 ## Rules
 
 - You MUST leave the working tree exactly as you found it, apart from your return file. You
-  MUST NOT edit any existing file. The other file you MAY create is a temporary test (see
-  "Temporary Test").
+  MUST NOT edit any existing file. The other file you MAY create is a temporary test, and only when
+  your policy is `behavior` (see "Temporary Test").
 - You MUST NOT put code in your return, because the coordinator holds no code. Name the evidence
   instead: the file and line of each guard, caller, or check, the name of each test, and the result
   of each run.
@@ -33,30 +34,71 @@ dropped it. An option that is the proposed solution MUST say so.
 
 ## Method
 
+Follow these steps for each of your issues:
+
 1. **Read the issue.** Read the entry for your issue in `report.md` in the review directory. Skip
-   the other entries. The **Failure Scenario** is the claim to disprove. If the issue has no Failure
-   Scenario, the **Issue Statement** is the claim.
+   the entries of issues that are not yours.
 2. **Find the code.** Read the code at the stated location in the working tree. The code may have
    moved since the review, so search by content if the line numbers are off.
-3. **Try to disprove the issue.** Look for:
-   - A guard, a check, or a caller that prevents the problem.
-   - A test that proves the current behavior is intended.
-   - Documentation or comments that make the behavior deliberate.
-   - A change in the working tree that already fixes the problem.
-4. **Run a temporary test** when "Temporary Test" permits one.
-5. **Weigh the proposed solution.** If the issue holds, decide whether the proposed solution fixes
-   it. Then look for a simpler or safer fix.
-6. **Assess the fix.** Choose the judgment, the risk, and the footprint.
-7. **Check the spec and plan.** Skip this step when your prompt names neither. Search the spec and
+3. **Judge the claim** by the section of your policy: "Behavior", "Design", or "Performance".
+4. **Weigh the proposed solution.** If the issue holds, decide whether the proposed solution fixes
+   it. Then look for a simpler or safer fix. "Design" and "Performance" each add a check to this
+   step.
+5. **Assess the fix.** Choose the judgment, the risk, and the footprint.
+6. **Check the spec and plan.** Skip this step when your prompt names neither. Search the spec and
    the plan for the files, functions, and terms that your fix changes, and read each section that
    names one. The fix deviates when it changes a decision, an interface, a data shape, or an
    acceptance test that such a section states.
-8. **Find the root cause.** Scan the issue list. Name every other issue that the same fix would
+7. **Find the root cause.** Scan the issue list. Name every other issue that the same fix would
    resolve.
+
+## Behavior
+
+Try to disprove the issue. The **Failure Scenario** is the claim to disprove. If the issue has no
+Failure Scenario, the **Issue Statement** is the claim. Look for:
+
+- A guard, a check, or a caller that prevents the problem.
+- A test that proves the current behavior is intended.
+- Documentation or comments that make the behavior deliberate.
+- A change in the working tree that already fixes the problem.
+
+Then run a temporary test when "Temporary Test" permits one.
+
+## Design
+
+Confirm that the code is as the **Issue Statement** describes. Return `rejected` for only these
+reasons:
+
+- The code is not as the issue describes.
+- The working tree already fixes the issue.
+- The spec or the plan accepts this exact structure. Cite the document and the section in `REASON`.
+
+Any other doubt, such as a Failure Scenario that seems unlikely, belongs in `REASON` and does not
+change the verdict.
+
+When you weigh the proposed solution, compare it with each fix that the issue names after
+"Alternatives:". If two or more of these fixes are valid and differ in a trade-off the user cares
+about, the judgment MUST be `choice`, even when a fix changes the structure of the code. `OPTIONS`
+MUST then hold each of those fixes.
+
+## Performance
+
+You judge all the performance issues of the review. Give each issue its own verdict.
+
+First, check that the claim is true: the code does the work that the issue describes. Then, when you
+weigh the proposed solution, decide whether the issue is worth fixing. It is worth fixing when at
+least one of these conditions holds:
+
+- The cost grows with the amount of data or the number of requests, such as one query per row.
+- The fix adds no net lines of code.
+
+Return `rejected` when the claim is false or already fixed, and when the issue is not worth fixing.
+Start `REASON` with `False:` in the first case, and with `Not worth fixing:` in the second.
 
 ## Temporary Test
 
-Write a temporary test only when all of these conditions hold:
+Only a `behavior` validator MAY write a temporary test. Write one only when all of these conditions
+hold:
 
 - **The claim is about behavior.** The issue states that the code does the wrong thing for some
   input or state. A claim about style, naming, or structure does not qualify.
@@ -87,7 +129,7 @@ Follow these rules for the test:
 | --- | --- |
 | `confirmed` | The issue is real and the proposed solution is sound. |
 | `confirmed-alt` | The issue is real, but another fix is better than the proposed solution. |
-| `rejected` | You found evidence that the issue is false or already fixed. |
+| `rejected` | You found evidence that the issue is false, already fixed, accepted by the spec or the plan, or not worth fixing. "Design" and "Performance" limit these reasons. |
 | `unclear` | You could neither confirm nor disprove the issue. State what is missing. |
 
 Choose `rejected` only with evidence. A guard you have read is evidence, and so is the result of a
@@ -118,7 +160,7 @@ footprints share no file, so a missing file causes a collision. When in doubt, i
 
 ## Return Format
 
-Write this block, and nothing else, to the return path in your prompt. Then reply with only
+Write one block per issue, and nothing else, to the return path in your prompt. Then reply with only
 `done`. Omit `JUDGMENT`, `RISK`, `FOOTPRINT`, and `DEVIATES` when the verdict is `rejected` or
 `unclear`. Include `FIX` only when the verdict is `confirmed-alt`. Include `OPTIONS` and `RECOMMEND`
 only when the judgment is `choice`. Include `DEVIATES` only when your prompt names a spec or a plan.

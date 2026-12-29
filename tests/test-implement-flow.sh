@@ -614,7 +614,9 @@ test_review_prompts_name_labels_and_bases() {
     label=${labels[$i]}
     prompt=$(prompt_of "$label-review")
     base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
-    assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label $label --no-fetch" \
+    focus=' --focus LOG+SEC+COM+DES'
+    [ "$label" != final-r1 ] || focus=
+    assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label $label$focus --no-fetch" \
       "$prompt"
     assert_same_commit "${bases[$i]}" "$base"
     dir=$WD/reviews/0$((i + 1))-$label
@@ -1197,11 +1199,11 @@ test_gate_stops_on_a_queued_row() {
   assert_contains "$(key REASON)" queued
 }
 
-test_gate_passes_below_major() {
+test_last_tier_gate_passes_below_major() {
   new_run
-  REVIEW_t1_tier=below-major
-  drive_to t2-U3
-  assert_eq 't1-tier-gate ok' "$(rows | grep '^t1-tier-gate ')"
+  REVIEW_t2_tier=below-major
+  drive_to suite
+  assert_eq 't2-tier-gate ok' "$(rows | grep '^t2-tier-gate ')"
 }
 
 # Records blocked for t1-U2, and checks the stop that follows.
@@ -1703,7 +1705,7 @@ test_round_2_base_is_round_1_head() {
   drive_to final-r2-review
   prompt=$(key PROMPT)
   base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
-  assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --no-fetch" \
+  assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --focus LOG+SEC+COM+DES --no-fetch" \
     "$prompt"
   assert_eq 'suite-commit empty' "$(rows | grep '^suite-commit ')"
   assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$base"
@@ -1815,7 +1817,7 @@ test_final_suite_commit_reaches_the_final_check() {
 
 test_batch_holds_every_item() {
   new_run
-  REVIEW_t1_tier=below-major
+  REVIEW_t2_tier=below-major
   drive_to t1-tests
   rec red 'TESTS: python3 -m unittest tests.t1'
   assert_status 0
@@ -1831,7 +1833,7 @@ test_batch_holds_every_item() {
   for sha in $(git rev-list "$START..feature/wordstats"); do
     assert_word "$stdout" "$(git rev-parse --short "$sha")"
   done
-  status_md=reviews/01-t1-tier/status.md
+  status_md=reviews/02-t2-tier/status.md
   assert_contains "$stdout" "$status_md"
   under=$(awk -v link="$status_md" 'index($0, link) { on = 1; next } on && /^(#|\[)/ { exit } on' \
     <<< "$stdout")
@@ -2045,7 +2047,7 @@ test_loop_prompts_carry_the_floors() {
     esac
   done
   h=$(base_of final-check-review)
-  assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --no-fetch" \
+  assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --focus LOG+SEC+COM+DES --no-fetch" \
     "$(prompt_of final-check-review)"
   assert_same_commit "$(commit_of final-r1-fixes-commit)" "$h"
   # added: extends plan-2026-12-15.md T19, with round 2's fix and polish prompts.

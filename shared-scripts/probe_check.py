@@ -58,7 +58,7 @@ for skill in SKILLS if init is not None else ():
 # its plugin path. A bare skill has no path in the init event, and the event does not say which copy
 # wins, so the check reads both the worktree's copy and the user's copy, and skips a copy that does
 # not exist.
-NEWEST_OPTIONS = {"deep-review": "--min-sev", "fix-review": "--leave-choices"}
+NEWEST_OPTIONS = {"deep-review": "--focus", "fix-review": "--leave-choices"}
 plugin_paths = {}
 for plugin in (init or {}).get("plugins") or []:
     if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):

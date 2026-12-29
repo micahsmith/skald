@@ -1,5 +1,8 @@
 # Fixer Brief
 
+Contents: Rules, Writing Your Return, Method, When to Return `declined`, When to Return `blocked`,
+Return Format.
+
 You fix one unit of work from a `deep-review` review directory. A unit is one issue, or several
 issues that share a root cause.
 
@@ -22,35 +25,62 @@ each test you added, and each test command you ran with its result.
 ## Method
 
 1. **Read.** For each of your issues, read its entry in `<review-dir>/report.md` and its entry in
-   `<review-dir>/validation.md`. Each entry starts with a `### [<ID>]` heading. Then read the code
-   in your footprint. If a `note:` line in your prompt says `Partial fix may exist.`, inspect the
-   uncommitted changes in your footprint. Finish the partial fix or replace it.
-2. **Write the regression test.** Each fix to a bug MUST include a test that fails before the fix
+   `<review-dir>/validation.md`. Each entry starts with a `### [<ID>]` heading. If `validation.md`
+   holds no entry for the issue, continue without it. Then read the code in your footprint. If a
+   `note:` line in your prompt says `Partial fix may exist.`, inspect the uncommitted changes in
+   your footprint. Finish the partial fix or replace it.
+2. **Check each unchecked issue.** No validator checked an issue whose lines in your prompt hold
+   `verdict: unchecked`. Before you change anything for it, go through the conditions under "When to
+   Return `declined`". If one holds, skip steps 3 to 5 for that issue.
+3. **Write the regression test.** Each fix to a bug MUST include a test that fails before the fix
    and passes after it. Write the test first, and confirm that it fails. Skip this step when:
    - the fix changes no behavior (style, comments, naming), or
    - the project has no tests.
-3. **Fix.** Pick the fix for each issue by the first rule that matches its lines in your prompt:
+4. **Fix.** Pick the fix for each issue by the first rule that matches its lines in your prompt:
    1. The `decision:` line names an option letter, as in `auto: B` or `User chose B.`: apply that
       option from the `- Options:` line of the issue's `validation.md` entry.
    2. The `fix:` line exists: apply that fix, changed as the `decision:` line says.
    3. Otherwise: apply the proposed solution in `report.md`, changed as the `decision:` line says.
+      For an issue with the line `verdict: unchecked`, you MAY apply a better fix instead. You MUST
+      then name that fix in `NOTE`, and say that it replaces the proposed solution.
 
    Follow the patterns of the surrounding code.
-4. **Test.** Run the regression test and the tests that cover your footprint. Run only targeted
+5. **Test.** Run the regression test and the tests that cover your footprint. Run only targeted
    tests. The coordinator reruns the command you report. Run no tests if your prompt forbids them.
-5. **Return.**
+6. **Return.**
+
+## When to Return `declined`
+
+You MAY return `declined` only for an issue whose lines in your prompt hold `verdict: unchecked`.
+Fix any other issue, or return `blocked` for it.
+
+Return `declined` when any of these conditions holds:
+
+- The code is not as the issue describes. Judge the code as it was before any fix for this issue,
+  because an earlier fixer may have left one.
+- A project guide or the surrounding code supports the current form.
+- The fix would change behavior, an interface, or a data shape. This holds even when the fix also
+  needs a file outside your footprint.
+- Two or more fixes are valid, they differ in a trade-off that the user cares about, and neither a
+  project guide nor the surrounding code decides between them. `NOTE` MUST name each of these fixes.
+
+Before you return `declined`, undo by hand every edit made for the issue: your own edits, and any
+fix that an earlier fixer left, partial or finished.
 
 ## When to Return `blocked`
 
 Return `blocked` when:
 
 - the fix needs an existing file outside your footprint,
-- the fix that step 3 picks does not resolve the issue,
-- the fix needs a decision that your prompt does not contain, or
+- the fix that step 4 picks does not resolve the issue,
+- the fix needs a decision that your prompt does not contain, and the lines of the issue lack
+  `verdict: unchecked`, or
 - a targeted test still fails after three attempts at the fix.
 
-Before you return `blocked`, undo your own edits by hand. You MUST NOT use `git` to undo them,
-because `git` would also discard changes that belong to the user.
+Before you return `blocked`, undo your own edits by hand.
+
+You MUST NOT use `git` to undo edits for either status, because `git` would also discard changes
+that belong to the user.
 
 ## Return Format
 
@@ -60,15 +90,17 @@ another row. Then reply with only `done`.
 
 ```text
 ID: <issue ID>
-STATUS: fixed | blocked
+STATUS: fixed | blocked | declined
 FILES: <comma-separated paths, relative to the repository root, of the files you changed or created> | none
 TESTS: <command> — passed | failed | not run (<reason>)
 NEEDS: <existing files outside your footprint that the fix needs, as paths relative to the repository root> | none
-NOTE: <two to four sentences: what changed and where, or why the issue is blocked>
+NOTE: <two to four sentences: what changed and where, or why the issue is blocked or declined>
 ```
 
-Write `FILES: none` only when the fix was already present and you changed nothing.
+For `fixed`, write `FILES: none` only when the fix was already present and you changed nothing.
 
-Write exactly one `TESTS` line, with one command that runs the tests of step 4. The `<command>`
+For `declined`, write `FILES: none`, `TESTS: none — not run (nothing changed)`, and `NEEDS: none`.
+
+Write exactly one `TESTS` line, with one command that runs the tests of step 5. The `<command>`
 MAY be `none` when no test covers your fix. If your prompt forbids tests, still report the command
 that covers your fix, with `not run (<reason>)`.

@@ -136,13 +136,10 @@ class Run(flow.Run):
         yield flow.commit_step("suite-commit", "suite: test fixes")
         yield from flow.loop(self, ROUNDS, CHECK, self.start)
 
-    def review_prompt(self, label, base, floor):
+    def review_prompt(self, label, base):
         prompt = f"/{self.skill_names.review} {self.branch} {base} --work-dir {self.work_dir}"
         prompt += " --spec " + (self.spec or "none")
-        prompt += f" --plan {self.plan_path} --label {label}"
-        if floor:
-            prompt += " --min-sev " + floor
-        return prompt + " --no-fetch"
+        return prompt + f" --plan {self.plan_path} --label {label}"
 
     def plan_file(self, ident):
         """Returns the file that holds the tier of a step ID that starts with t<n>-, else the
@@ -161,6 +158,7 @@ class Run(flow.Run):
                           f"{self.start}..{self.last_commit()}")
         lines += ["", "### Commits", ""] + (log.splitlines() or ["None."])
         lines += ["", "### Review Rows Below Major", ""] + flow.rows_below_major(self)
+        lines += ["", "### Declined Issues", ""] + flow.declined_section(self)
         lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
             self, CHECK, f"in {self.tree}")
         removed = [value for row in self.log.rows if row.step.endswith("-triage")
@@ -242,13 +240,16 @@ def stream_commit(tier, name):
 
 
 def tier_checkpoint(run, tier, commit_idents, end):
-    """Yields the checkpoint of the tier, whose review starts at end. Returns the commit that ends
-    the checkpoint, or end when no stream commit step in commit_idents made a commit."""
+    """Yields the checkpoint of the tier, whose review starts at end. Its gate also stops for
+    undecided issues, unless the tier is the last one of the plan, because no later tier builds on
+    the last one. Returns the commit that ends the checkpoint, or end when no stream commit step in
+    commit_idents made a commit."""
     rows = [run.latest(ident) for ident in commit_idents]
     commits = [row.commit for row in rows if row and row.result == "ok"]
     if not commits:
         return end
-    fixes = yield from flow.checkpoint(run, f"t{tier.number}-tier", end)
+    fixes = yield from flow.checkpoint(run, f"t{tier.number}-tier", end, focus=flow.FOCUS,
+                                       stop_undecided=tier is not run.plan.tiers[-1])
     return fixes[-1].commit if fixes else commits[-1]
 
 

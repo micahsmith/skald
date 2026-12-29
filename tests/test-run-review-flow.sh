@@ -1199,7 +1199,7 @@ test_fix_sequence_prompts_and_commits() {
   assert_eq "/code-skillset:fix-review --auto --leave-choices $W/reviews/01-feature-x-r1" \
     "$(prompt_of feature-x-r1-polish)"
   assert_ends_with "$(prompt_of feature-x-check-review)" \
-    '--label feature-x-check --min-sev Major --no-fetch'
+    '--label feature-x-check --min-sev Major --focus LOG+SEC+COM+DES --no-fetch'
   assert_same_commit "$(commit_of feature-x-r1-fixes-commit)" "$(base_of feature-x-check-review)"
   assert_eq "$(printf '%s\n' 'feature-x-r1: review fixes' 'feature-x-r2: review fixes' \
     'feature-x-r1: polish fixes' 'feature-x-r2: polish fixes')" \
