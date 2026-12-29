@@ -7,34 +7,51 @@ on that branch explains how to install it.
 
 ## Installation
 
-Give the prompt below to your agent. Use the same prompt to install, update, or reinstall. Each run
-replaces any earlier copy, so every run ends in the same state.
-
 The `validate-review`, `fix-review`, and `merge-review` skills run `python3 scripts/triage.py`,
 `write-plan` runs `python3 scripts/check-plan.py`, and `implement-flow` and `run-review-flow` each
 run their own `python3 scripts/run.py`. These scripts need Python 3.11 or later.
 
-Earlier versions of this prompt installed `skills/` from `main`. Some skill files on `main` now hold
-empty markers in place of shared text. Run the current prompt to switch to `dist`, which holds the
-complete skills.
+### Claude Code
+
+To install the plugin for the first time, run these commands:
+
+```bash
+claude plugin marketplace add https://github.com/micahsmith/skald
+claude plugin install code-skillset@skald
+```
+
+To update the plugin, run these commands in order:
+
+```bash
+claude plugin marketplace update skald
+claude plugin update code-skillset@skald
+```
+
+Restart Claude Code after an install or an update.
+
+If you installed the skills from a `cc-loadout` marketplace, or copied `skills/` from `main`, use
+the prompt below instead. It removes the old copy first.
+
+### Other agents and old installations
+
+Give this prompt to your agent. Each run replaces any earlier copy, so the same prompt also updates
+the skills.
 
 ```text
-Install the `code-skillset` plugin from https://github.com/micahsmith/skald. Follow these steps in
+Install the `code-skillset` skills from https://github.com/micahsmith/skald. Follow these steps in
 order:
 
-1. Fetch the latest commit of the `dist` branch over HTTPS. Assume you do not have access to SSH.
-2. Remove every earlier installation of `code-skillset`, including cached copies and any `skald` or
+1. Remove every earlier installation of `code-skillset`, including cached copies and any `skald` or
    `cc-loadout` marketplace entry. Leave everything else in place.
-3. Install at the user level, using the native install mechanism of the agent you are running in:
-   - If the agent supports Claude Code plugin marketplaces, add `https://github.com/micahsmith/skald`
-     as the `skald` marketplace, with no branch suffix. The marketplace file is on the default
-     branch, not in the `dist` fetch. Then install `code-skillset@skald`. This step also installs
-     the hooks.
-   - Otherwise, install each directory under `skills/` of the `dist` commit as a skill. Keep each
-     directory name and its contents unchanged. Then register the hooks in `hooks/` of the same
-     commit with the agent's equivalent of a session-start hook. If the agent has no equivalent,
-     skip the hooks. Ask for confirmation before editing any global instruction file.
-4. Confirm that every skill under `skills/` of the `dist` commit is installed.
+2. If you are running in Claude Code, run these commands, then skip to step 5:
+   `claude plugin marketplace add https://github.com/micahsmith/skald`
+   `claude plugin install code-skillset@skald`
+3. Otherwise, fetch the latest commit of the `dist` branch over HTTPS. Do not use `main`, where some
+   skill files are incomplete. Install each directory under `skills/` as a user-level skill. Keep
+   each directory name and its contents unchanged.
+4. Register the hooks in `hooks/` of the same commit with your equivalent of a session-start hook.
+   If you have no equivalent, skip the hooks. Ask for confirmation before editing any global
+   instruction file.
 5. Report the install location, what was installed, what was skipped, and whether the agent needs to
    be restarted.
 ```
