@@ -634,11 +634,11 @@ test_review_only_batch() {
   fi
 }
 
-# The unchecked variant holds one confirmed Suggestion and two unchecked Style issues. Its polish
-# child fixes DES-1 and STY-1, and declines STY-2.
+# The unchecked-mixed variant holds one confirmed Suggestion and two unchecked Style issues. Its
+# polish child fixes DES-1 and STY-1, and declines STY-2.
 test_polish_pass_counts_unchecked_issues() {
   new_repo
-  REVIEW_feature_x_r1=unchecked
+  REVIEW_feature_x_r1=unchecked-mixed
   start_run feature/x --fix --work-dir "$W"
   drive_to feature-x-r1-polish
   grep -q 'VALIDATED: 3' "$LOG" || fail "the gate did not count the unchecked issues: $(cat "$LOG")"
@@ -654,7 +654,7 @@ test_polish_pass_counts_unchecked_issues() {
 test_review_only_batch_lists_unchecked_issues() {
   local issues
   new_repo
-  REVIEW_feature_x_r1=unchecked
+  REVIEW_feature_x_r1=unchecked-mixed
   start_run feature/x --work-dir "$W"
   drive_to done
   run_py batch "$LOG"
