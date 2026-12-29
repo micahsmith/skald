@@ -76,6 +76,22 @@ test_probe_fails_when_fix_review_lacks_leave_choices() {
   assert_contains "$stdout" --leave-choices
 }
 
+# plan-2026-12-29.md T26
+test_probe_refuses_a_deep_review_without_focus() {
+  local fix_hint="[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]" reason
+  setup_scripts
+  make_plugin "[target] [--min-sev SEVERITY]" "$fix_hint"
+  FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 1
+  assert_reason_lines
+  reason=$(grep -F code-skillset:deep-review <<< "$stdout") || fail "no line names the skill: $stdout"
+  assert_contains "$reason" --focus
+  assert_contains "$reason" 'same version of every review skill'
+  make_plugin "[target] [--min-sev SEVERITY] [--focus LIST]" "$fix_hint"
+  FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
+  assert_status 0
+}
+
 # Writes a bare skill $2 with the argument hint $3 under the skills folder of $1.
 make_bare_skill() {
   mkdir -p "$1/skills/$2"

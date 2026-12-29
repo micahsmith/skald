@@ -224,3 +224,70 @@ assert_no_step() {
     fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
   fi
 }
+
+# Prints the lines of stdout under the heading "### $1", up to the next heading.
+section() {
+  printf '%s\n' "$stdout" | awk -v heading="### $1" '/^#/ { on = ($0 == heading); next } on'
+}
+
+# Prints the IDs of the issue lines "- <ID> | ..." on stdin, on one line.
+issue_ids() {
+  sed -n 's/^- \([A-Z]*-[0-9]*\) [|].*/\1/p' | paste -s -d ' ' -
+}
+
+# Prints the row of the gate of label $1 in the log's step table.
+gate_row() {
+  grep "^| $1-gate |" "$LOG" || fail "the log has no row for $1-gate: $(rows)"
+}
+
+assert_lacks() {
+  case $1 in
+    *"$2"*) fail "$(printf 'expected text without: %s\nactual:\n%s' "$2" "$1")" ;;
+  esac
+}
+
+# Fails unless the PROMPT that collect_prompts saved for step $1 holds the focus of a later review.
+assert_focus() {
+  assert_contains "$(prompt_of "$1") " ' --focus LOG+SEC+COM+DES '
+}
+
+# Fails when the PROMPT that collect_prompts saved for step $1 holds --focus, or when none is saved.
+assert_no_focus() {
+  local prompt
+  prompt=$(prompt_of "$1")
+  assert_contains "$prompt" deep-review
+  assert_lacks "$prompt" --focus
+}
+
+# Does the work of the child of the current step and records done, twice. Fails unless the check of
+# the child fails each time and the run then stops at that step.
+assert_child_fails_twice() {
+  local step=$STEP attempt
+  for attempt in 1 2; do
+    assert_eq "$step" "$STEP"
+    assert_eq "$attempt" "$(key ATTEMPT)"
+    fake_review
+    rec done
+    assert_status 0
+    assert_eq RESULT=failed "$stdout"
+    next_step
+  done
+  assert_stopped
+  assert_contains "$(key REASON)" "$step"
+}
+
+# Fails unless the batch in stdout names the STY-1 of the declined-major variant in Declined Issues,
+# after a link to the status.md path that ends with $1, and in no other list.
+assert_declined() {
+  local declined
+  declined=$(section 'Declined Issues')
+  assert_contains "$declined" "$1)"
+  grep -q -x -F -e '- STY-1 | Major | Long function | The project guide asks for this form.' \
+    <<< "$declined" || fail "$(printf 'Declined Issues lacks STY-1:\n%s' "$stdout")"
+  assert_eq 1 "$(grep -c '^- STY-1 |' <<< "$stdout")"
+}
+
+# Fails when a step has two ok or empty rows in the log. Each resume adds a resume row and a probe.
+assert_no_repeated_step() {
+  assert_eq '' "$(rows | awk '$1 != "probe" && $1 != "resume" && ($2 == "ok" || $2 == "empty") { print $1 }' | sort | uniq -d)"
+}

@@ -2237,3 +2237,147 @@ test_shared_step_kinds_print_the_keys_of_the_fixture() {
   collect_kind_keys
   assert_kind_keys
 }
+
+# plan-2026-12-29.md T17: the run-review-flow runs are in tests/test-run-review-flow.sh.
+test_each_review_prompt_holds_its_focus() {
+  local label
+  new_run
+  REVIEW_final_r1=major-fixed
+  REVIEW_final_r2=major-fixed
+  ON_STEP=collect_prompts
+  drive_to done
+  for label in t1-tier t2-tier final-r2 final-r3 final-check; do
+    assert_focus "$label-review"
+  done
+  assert_no_focus final-r1-review
+}
+
+# Drives a run whose t1-tier review is the undecided variant to its stop at the gate of t1-tier.
+undecided_tier_stop() {
+  REVIEW_t1_tier=undecided
+  drive_to t1-tier-fixes-commit
+  advance
+  next_step
+  assert_stopped
+}
+
+# Skips DES-1 of the t1-tier review, as a user who decides it does.
+decide_tier_1() {
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$WD/reviews/01-t1-tier" DES-1 \
+    status=skipped 'reason=the user accepts the helpers'
+  assert_status 0
+}
+
+# plan-2026-12-29.md T18
+test_undecided_issue_stops_every_tier_but_the_last() {
+  local below
+  new_run
+  REVIEW_t2_tier=undecided
+  undecided_tier_stop
+  assert_contains "$(key REASON)" 't1-tier gate'
+  assert_contains "$(key REASON)" 'DES-1 (Suggestion, awaiting-decision)'
+  resume_run
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 'DES-1 (Suggestion, awaiting-decision)'
+  assert_eq 2 "$(rows | grep -c -x 't1-tier-gate stop')"
+  decide_tier_1
+  resume_run
+  drive_to t2-U3
+  assert_row 't1-tier-gate ok'
+  drive_to done
+  assert_eq 't2-tier-gate ok' "$(rows | grep '^t2-tier-gate ')"
+  run_py batch "$LOG"
+  assert_status 0
+  below=$(section 'Review Rows Below Major')
+  assert_contains "$below" reviews/02-t2-tier/status.md
+  assert_contains "$below" '- DES-1 | Suggestion | awaiting-decision | Two ranking helpers'
+  assert_eq DES-1 "$(issue_ids <<< "$below")"
+}
+
+# plan-2026-12-29.md T19: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_undecided_issue_below_major_does_not_stop_the_loop() {
+  new_run
+  REVIEW_final_r1=undecided
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$(section 'Review Rows Below Major')" \
+    '- DES-1 | Suggestion | awaiting-decision | Two ranking helpers'
+}
+
+# Removes the repository of new_run, then calls new_run.
+fresh_run() {
+  cd "$SANDBOX"
+  rm -rf "$SANDBOX/proj"
+  new_run
+}
+
+# plan-2026-12-29.md T20: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_unchecked_issue_alone_starts_a_polish_step() {
+  new_run
+  REVIEW_final_r1=unchecked
+  drive_to final-r1-polish
+  assert_contains "$(gate_row final-r1)" 'VALIDATED: 1'
+  advance
+  assert_eq 'final-r1-polish ok' "$(rows | grep '^final-r1-polish ')"
+
+  fresh_run
+  REVIEW_final_r1=unchecked-left
+  drive_to final-r1-polish
+  assert_contains "$(gate_row final-r1)" 'VALIDATED: 1'
+  assert_child_fails_twice
+}
+
+# plan-2026-12-29.md T21: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_declined_major_issue_stops_nothing_and_reaches_the_batch() {
+  new_run
+  REVIEW_final_r1=declined-major
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_declined "$R1_DIR/status.md"
+}
+
+# plan-2026-12-29.md T22: the run-review-flow runs are in tests/test-run-review-flow.sh.
+test_batch_without_declined_issues_says_so() {
+  new_run
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq None. "$(section 'Declined Issues' | sed '/^$/d')"
+}
+
+# plan-2026-12-29.md T24: the run-review-flow runs are in tests/test-run-review-flow.sh.
+test_design_issues_come_first_below_major() {
+  new_run
+  REVIEW_t2_tier=below-major-order
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq 'DES-1 LOG-1' "$(section 'Review Rows Below Major' | issue_ids)"
+}
+
+# plan-2026-12-29.md T25: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_kill_between_any_two_commands_with_a_tier_stop_and_an_unchecked_issue() {
+  new_run
+  REVIEW_final_r1=unchecked
+  ON_STEP=collect_steps
+  undecided_tier_stop
+  decide_tier_1
+  resume_run
+  drive_to done
+  mv "$SANDBOX/steps" "$SANDBOX/plain-steps"
+  grep -q '^final-r1-polish ' "$SANDBOX/plain-steps" || fail "the run has no polish step: $(rows)"
+
+  fresh_run
+  ON_STEP=resume_and_collect
+  undecided_tier_stop
+  decide_tier_1
+  resume_run
+  drive_to done
+  assert_eq "$(cat "$SANDBOX/plain-steps")" "$(cat "$SANDBOX/steps")"
+  assert_no_repeated_step
+}

@@ -838,3 +838,30 @@ test_review_from_before_the_policies_keeps_its_verdicts() {
   run triage fix "$D"
   assert_status 0
 }
+
+# Prints each table row of the Markdown files that defines rejected: its first cell is that verdict,
+# or it names the verdict and says that a validator disproved the issue.
+rejected_definitions() {
+  grep -H -E '^[|] *`?rejected`? *[|]|^[|].*`rejected`.*disprove|^[|].*disprove.*`rejected`' "$@" || true
+}
+
+# plan-2026-12-29.md T28
+test_skills_state_the_policy_source_and_the_new_terms() {
+  local validate_md=$REPO/skills/validate-review/SKILL.md fix_md=$REPO/skills/fix-review/SKILL.md
+  local fixer=$REPO/skills/fix-review/FIXER.md label file defined
+  for label in behavior: design: performance:; do
+    assert_contains "$(cat "$validate_md")" "\`$label\`"
+  done
+  blocks "$validate_md" | grep -i label | grep -q -i policy ||
+    fail "no paragraph of validate-review's SKILL.md takes the policy from a label"
+  for file in "$validate_md" "$fix_md"; do
+    sentences "$file" | grep -F 'MUST NOT' | grep -q -i 'source code' ||
+      fail "no MUST NOT sentence of $file rules out reading source code"
+    [ -n "$(rejected_definitions "$file")" ] || fail "no table row of $file defines rejected"
+  done
+  # added: extends plan-2026-12-29.md T28 to the files of every skill, as AC-28 asks.
+  defined=$(rejected_definitions "$REPO"/skills/*/*.md | grep -v 'not worth fixing' || true)
+  assert_eq '' "$defined"
+  assert_contains "$(cat "$fixer")" 'verdict: unchecked'
+  grep -q '^STATUS: .*declined' "$fixer" || fail "the return format of FIXER.md lacks declined"
+}
