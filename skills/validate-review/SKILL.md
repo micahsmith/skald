@@ -57,7 +57,8 @@ left. Then it prints `RETURNS=<path>`, `SPEC=<path>`, and `PLAN=<path>`, each `o
 `Open: <n>`. `SPEC` and `PLAN` are absolute paths, or `none`.
 
 If `validate` exits 1, report its error and stop. Exit 3 means that it kept a rejected return file
-from an earlier session. That row stays `open`, so validate it with the others.
+from an earlier session and printed its path. If the row of that file is `open`, validate it with
+the others. Otherwise, delete the file.
 
 List the issues without reading the whole report:
 

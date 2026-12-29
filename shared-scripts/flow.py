@@ -509,11 +509,12 @@ def checkpoint(run, label, base, floor=None):
 
 
 def polish(run, label):
-    """Yields the polish pass of the round of label when the round's gate counted a validated issue,
-    which is a confirmed issue without a fixes.md row. The pass leaves each choice to the user,
-    because no review round follows it. Returns the rows of its commits that made a commit."""
-    # The polish child adds a fixes.md row for each validated issue, so a recount during record's
-    # replay would return 0 and drop this pass.
+    """Yields the polish pass of the round of label when the round's gate counted a validated or
+    unchecked issue, which is a confirmed or unchecked issue without a fixes.md row. The pass leaves
+    each choice to the user, because no review round follows it. Returns the rows of its commits
+    that made a commit."""
+    # The polish child adds a fixes.md row for each validated or unchecked issue, so a recount
+    # during record's replay would return 0 and drop this pass.
     if run.newest_ok(label + "-gate").value("VALIDATED") in ("", "0"):
         return []
     prefix = label + "-polish"
@@ -528,14 +529,15 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
     """Yields the fix child of the review directory folder of label, its review tests, its commit,
     and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
     user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
-    floor, a severity or None, so those issues stay validated and a pass with a floor cannot
-    require none. With a floor, the check catches a fix child that never ran only when folder has
-    no fixes.md before the child, because the Statuses: line of triage.py summary appears only once
-    fixes.md exists. With no floor, the fix child also fails its check while that line counts a
-    validated issue. With leave_choices, the fix child leaves each choice awaiting-decision instead
-    of taking the recommended option. A passing gate records the validated issues of the directory
-    in a VALIDATED line and whether fixes.md has a fixed Major row in a FIXED_MAJOR line. Returns
-    the rows of the commit and the user commit that made a commit, in order."""
+    floor, a severity or None, so those issues stay validated or unchecked, and a pass with a floor
+    cannot require none. With a floor, the check catches a fix child that never ran only when folder
+    has no fixes.md before the child, because the Statuses: line of triage.py summary appears only
+    once fixes.md exists. With no floor, the fix child also fails its check while that line counts a
+    validated or unchecked issue. With leave_choices, the fix child leaves each choice
+    awaiting-decision instead of taking the recommended option. A passing gate records the number of
+    validated and unchecked issues of the directory in a VALIDATED line and whether fixes.md has a
+    fixed Major row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that
+    made a commit, in order."""
     option = f" --min-sev {floor}" if floor else ""
     if leave_choices:
         option += " --leave-choices"
@@ -657,8 +659,9 @@ def fixes_finished(statuses):
 
 
 def fixes_complete(statuses):
-    """Tells whether a Statuses: line passes fixes_finished and counts no validated row."""
-    return fixes_finished(statuses) and not re.search(r"\bvalidated\b", statuses)
+    """Tells whether a Statuses: line passes fixes_finished and counts no validated or unchecked
+    row."""
+    return fixes_finished(statuses) and not re.search(r"\b(validated|unchecked)\b", statuses)
 
 
 def needs_you(lines):
@@ -712,10 +715,10 @@ def review_tests(folder):
 def gate(run, step, prefix, folder):
     """Returns the Stop of a gate that finds a Blocking or Major row under "Needs you", or a queued
     or in-progress row, or a failing summary. Returns None when the gate passes, after it sets the
-    step's detail to the number of validated issues that triage.py summary counts and to whether
-    fixes.md has a fixed Major row. Both values are read from the round gate row: loop reads
-    FIXED_MAJOR and polish reads VALIDATED. They come from the row because the polish pass changes
-    fixes.md later. Polish gates and tier gates set the same lines, which nothing reads."""
+    step's detail to the number of validated and unchecked issues that triage.py summary counts and
+    to whether fixes.md has a fixed Major row. Both values are read from the round gate row: loop
+    reads FIXED_MAJOR and polish reads VALIDATED. They come from the row because the polish pass
+    changes fixes.md later. Polish gates and tier gates set the same lines, which nothing reads."""
     result = summary(folder)
     causes = []
     statuses = ""
@@ -735,8 +738,8 @@ def gate(run, step, prefix, folder):
                 f"{count} {status} row{'' if count == '1' else 's'}"
                 for count, status in left))
     if not causes:
-        found = re.search(r"(\d+) validated\b", statuses)
-        step.detail = (f"VALIDATED: {found.group(1) if found else '0'}\n"
+        found = re.findall(r"(\d+) (?:validated|unchecked)\b", statuses)
+        step.detail = (f"VALIDATED: {sum(map(int, found))}\n"
                        f"FIXED_MAJOR: {'yes' if fixed_major(folder) else 'no'}")
         return None
     return Stop(step.ident, f"{prefix} gate: {'; '.join(causes)}", folder,
@@ -869,10 +872,10 @@ def issues_section(tables):
 
 def open_issues(validation, fixes):
     """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of a review,
-    given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, or
-    a confirmed verdict without a fixed row. Issues come in the order of SEVERITIES, then of
-    validation.md. The shown status follows shown_status in
-    skills/validate-review/scripts/triage.py."""
+    given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, a
+    confirmed verdict without a fixed row, or an unchecked verdict without a fixed or declined row.
+    Issues come in the order of SEVERITIES, then of validation.md. The shown status follows
+    shown_status in skills/validate-review/scripts/triage.py."""
     statuses = {}
     for row in fixes:
         for ident in row.get("ID", "").split(","):
@@ -882,7 +885,8 @@ def open_issues(validation, fixes):
         verdict = row.get("Verdict")
         status = statuses.get(row.get("ID", "").split(",")[0].strip())
         shown = status or (verdict if verdict in SHOWN_AS_VERDICT else "validated")
-        if shown in NEEDS_USER or (verdict in CONFIRMED and status != "fixed"):
+        if (shown in NEEDS_USER or (verdict in CONFIRMED and status != "fixed")
+                or (verdict == "unchecked" and status not in ("fixed", "declined"))):
             severity = row.get("Severity")
             line = f"- {row.get('ID')} | {severity} | {shown} | {row.get('Title')}"
             found.append((rank(severity), line))

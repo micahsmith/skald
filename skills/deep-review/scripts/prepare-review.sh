@@ -22,7 +22,7 @@ set -euo pipefail
 #   --base     Base directory when there is no work directory.
 #   --min-sev  Floor of the review: Blocking, Major, Suggestion, or Style. The
 #              report header names it.
-#   --focus    Categories to review: one or more of SEC, PERF, LOG, COM, DES, and
+#   --focus    Focuses to review: one or more of SEC, PERF, LOG, COM, DES, and
 #              STY, joined by +, each at most once. The report header names them.
 #
 # The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
@@ -104,13 +104,16 @@ fi
 
 FOCUS_NAMES=""
 if [ "$FOCUS_GIVEN" -eq 1 ]; then
+  # The Issue Format section and the argument hint of skills/deep-review/SKILL.md name these
+  # prefixes, and POLICY_OF_PREFIX in skills/validate-review/scripts/triage.py names some of them,
+  # so the copies MUST change together.
   rest="$FOCUS+"
   while [ -n "$rest" ]; do
     prefix="${rest%%+*}"
     rest="${rest#*+}"
     case "$prefix" in
       SEC|PERF|LOG|COM|DES|STY) ;;
-      *) die "--focus '$FOCUS' holds '$prefix', which is not a category prefix" \
+      *) die "--focus '$FOCUS' holds '$prefix', which is not a focus prefix" \
            "Pass one or more of SEC, PERF, LOG, COM, DES, and STY, joined by +" ;;
     esac
     case ", $FOCUS_NAMES," in

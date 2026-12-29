@@ -532,3 +532,30 @@ test_focus_with_an_empty_element_or_a_comma_creates_no_review_dir() {
   local list
   for list in +LOG LOG++DES LOG,DES; do assert_bad_focus "$list"; done
 }
+
+# Compares the prefixes in the Issue Format section of deep-review's SKILL.md with their copies in
+# the argument hint, the prep script, and triage.py. triage.py gives an unknown prefix the policy
+# behavior, so a stale key would fail silently.
+test_prefix_copies_agree() {
+  local skill_md=$REPO/skills/deep-review/SKILL.md prefixes hint keys prefix
+  prefixes=$(awk '/^## / { on = $0 == "## Issue Format" } on' "$skill_md" |
+    sed -n 's/^- `\([A-Z]*\)` for .*/\1/p' | sort)
+  [ -n "$prefixes" ] || fail "the Issue Format section of deep-review's SKILL.md lists no prefix"
+  hint=$(sed -n 's/^argument-hint:.*\[--focus \([A-Z+]*\)\].*/\1/p' "$skill_md" | tr + '\n' | sort)
+  assert_eq "$prefixes" "$hint"
+  keys=$(python3 -I -B - "$REPO/skills/validate-review/scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import triage
+print("\n".join(triage.POLICY_OF_PREFIX))
+PY
+  )
+  for prefix in $keys; do
+    assert_line "$prefixes" "$prefix"
+  done
+  setup_repo
+  for prefix in $prefixes; do
+    run prep --work-dir "$W" --focus "$prefix"
+    assert_status 0
+  done
+}

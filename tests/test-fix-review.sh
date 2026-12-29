@@ -1390,6 +1390,45 @@ test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
   assert_eq "$before" "$(snapshot)"
 }
 
+test_refused_status_names_only_the_statuses_the_row_allows() {
+  review_with_issues "[STY-1]|One|Style" "[LOG-1]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  confirmed LOG-1 mechanical low no b.sh
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  run triage start "$D" 2
+  assert_status 0
+
+  declined_return STY-1 'The project guide asks for this form.'
+  sed 's/^STATUS: declined$/STATUS: done/' "$D/returns/STY-1.txt" > "$D/return.tmp"
+  mv "$D/return.tmp" "$D/returns/STY-1.txt"
+  run triage ingest "$D" STY-1
+  assert_status 3
+  assert_contains "$stdout$stderr" 'STY-1: STATUS must be fixed, blocked, or declined.'
+
+  declined_return LOG-1 'The project guide asks for this form.'
+  sed 's/^STATUS: declined$/STATUS: done/' "$D/returns/LOG-1.txt" > "$D/return.tmp"
+  mv "$D/return.tmp" "$D/returns/LOG-1.txt"
+  run triage ingest "$D" LOG-1
+  assert_status 3
+  assert_contains "$stdout$stderr" 'LOG-1: STATUS must be fixed or blocked.'
+}
+
+test_declined_is_refused_when_files_names_a_path() {
+  started_style_issue
+  declined_return STY-1 'The project guide asks for this form.'
+  sed 's/^FILES: none$/FILES: a.sh, b.sh/' "$D/returns/STY-1.txt" > "$D/return.tmp"
+  mv "$D/return.tmp" "$D/returns/STY-1.txt"
+  run triage ingest "$D"
+  assert_status 3
+  assert_contains "$stdout$stderr" '`a.sh`, `b.sh`'
+  [ -f "$D/returns/STY-1.txt" ] || fail "the refused return of STY-1 was deleted"
+  assert_eq in-progress "$(status_of STY-1)"
+}
+
 # plan-2026-12-29.md T10
 test_user_can_override_a_declined_issue() {
   started_style_issue
@@ -1399,6 +1438,14 @@ test_user_can_override_a_declined_issue() {
   run triage fix "$D"
   assert_status 0
   assert_eq STY-1 "$(part 'Not Fixed:')"
+
+  local before
+  before=$(snapshot)
+  run triage set "$D" STY-1 status=queued
+  assert_status 1
+  run triage set "$D" STY-1 status=queued decision=
+  assert_status 1
+  assert_eq "$before" "$(snapshot)"
 
   run triage set "$D" STY-1 status=queued decision=- <<'EOF2'
 User chose to split the function.

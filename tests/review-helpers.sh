@@ -135,8 +135,7 @@ validate_fix_report() {
 
 # Builds a review directory whose report holds SEC-1 (Major), DES-1 (Suggestion), and ODD-1
 # (Critical, an unknown severity that triage.py ranks as Major), and confirms each issue as
-# mechanical with low risk. The directory has no fixes.md. Each call makes a directory with
-# review_with_issues. Sets D and ABS_D.
+# mechanical with low risk. The directory has no fixes.md. Sets D and ABS_D.
 validated_floor_report() {
   review_with_issues "[SEC-1]|Token in logs|Major" \
     "[DES-1]|Two copies of the retry limit|Suggestion" "[ODD-1]|Retry count overflows|Critical"

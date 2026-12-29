@@ -3,7 +3,6 @@
 TRIAGE="skills/validate-review/scripts/triage.py"
 . "$REPO/tests/review-helpers.sh"
 VALIDATOR="$REPO/skills/validate-review/VALIDATOR.md"
-TABLE=$VALIDATION_TABLE
 
 write_default_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" \
@@ -45,7 +44,7 @@ entry() {
 
 test_validate_creates_one_open_row_per_issue() {
   validated_default
-  assert_file_is "$D/validation.md" "$TABLE
+  assert_file_is "$D/validation.md" "$VALIDATION_TABLE
 | SEC-1 | README turns off certificate checks | Blocking | open | — | — | — | — |
 | LOG-1, LOG-2 | Logger drops levels | Major | open | — | — | — | — |
 | LOG-3 | Log grows without bound | Major | open | — | — | — | — |
@@ -291,7 +290,7 @@ test_report_without_issues_validates() {
   assert_contains "$stdout" "Open: 0"
   run triage summary "$D"
   assert_status 0
-  assert_file_is "$D/validation.md" "$TABLE
+  assert_file_is "$D/validation.md" "$VALIDATION_TABLE
 "
 }
 
@@ -379,7 +378,7 @@ write_snippet_report() {
   } > "$D/report.md"
   run triage validate "$D"
   assert_status 0
-  assert_file_is "$D/validation.md" "$TABLE
+  assert_file_is "$D/validation.md" "$VALIDATION_TABLE
 | SEC-1 | First | Major | open | — | — | — | — |
 | SEC-2 | Second | Minor | open | — | — | — | — |
 "
@@ -461,7 +460,7 @@ ingest_footprints() {
 }
 
 test_footprint_spellings_load_as_one_path() {
-  ingest_footprints 'src/a.js:40-52, test/a.test.js' './src/a.js'
+  ingest_footprints 'src/a.js:40-52, test/a.test.js' './src/a.js:3–9'
   assert_status 0
   assert_contains "$(row SEC-1)" '| — | `src/a.js`, `test/a.test.js` |'
   assert_contains "$(row SEC-2)" '| — | `src/a.js` |'
@@ -755,6 +754,35 @@ test_unchecked_footprint_leaves_out_repeated_and_missing_files() {
   assert_status 0
   assert_eq '| STY-1 | One | Style | unchecked | — | — | — | `a.sh` |' "$(row STY-1)"
   assert_eq '| STY-2 | Two | Style | unchecked | — | — | — | — |' "$(row STY-2)"
+}
+
+# added: extends plan-2026-12-29.md T4
+test_unchecked_footprint_keeps_a_root_file_named_after_a_longer_path() {
+  review_with_issues '[STY-1]|One|Style|`docs/README.md:3`, `README.md:5`'
+  mkdir docs
+  echo docs > docs/README.md
+  echo root > README.md
+  git add docs/README.md README.md
+  git commit -q -m readmes
+  run triage validate "$D"
+  assert_status 0
+  assert_eq '`docs/README.md`, `README.md`' "$(footprint_of STY-1)"
+}
+
+# added: extends plan-2026-12-29.md T4
+test_unchecked_footprint_holds_only_tracked_files_after_links() {
+  setup_repo
+  echo outside > "$SANDBOX/outside.txt"
+  ln -s ../outside.txt out
+  ln -s a.sh in
+  git add out in
+  git commit -q -m links
+  TARGET=$(git rev-parse --short=7 HEAD)
+  echo TOKEN=x > .env
+  review_with_issues '[STY-1]|One|Style|`.git/config:1`, `.env:1`, `out:1`, `in:1`'
+  run triage validate "$D"
+  assert_status 0
+  assert_eq '`a.sh`' "$(footprint_of STY-1)"
 }
 
 # plan-2026-12-29.md T5

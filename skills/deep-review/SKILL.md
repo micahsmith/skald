@@ -36,7 +36,7 @@ script as the same flag:
   review reports only the issues at or above the floor.
 - `--focus <list>`: the focuses to review, as ID prefixes joined by `+`, such as `LOG+DES`. The
   prefixes are `SEC`, `PERF`, `LOG`, `COM`, `DES`, and `STY`, and the Issue Format section names the
-  focus of each. Without this option, the review covers all six.
+  focus of each.
 
 Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is offline.
 

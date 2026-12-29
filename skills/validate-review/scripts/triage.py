@@ -22,22 +22,23 @@ Commands:
                              for the issues whose severity ranks at or above <severity>. The ranks
                              are Blocking, Major, Suggestion, then Style, and any other severity
                              ranks as Major. A later fix without --min-sev adds the rows left out.
-                             Create <dir>/returns, and record each return file in it. Set each in-progress row to queued,
-                             and add `Partial fix may exist.` to its note when git shows a change
-                             in its files. Print RETURNS=<path>, then each part that has rows:
-                             Approvals:, Choices:, Not Fixed:, Discuss:, and Queued:. Print
-                             `  group: <IDs>` under a row whose issue names a group. End with
-                             Done: <n> fixed, <n> skipped.
+                             Create <dir>/returns, and record each return file in it. Set each
+                             in-progress row to queued, and add `Partial fix may exist.` to its note
+                             when git shows a change in its files. Print RETURNS=<path>, then each
+                             part that has rows: Approvals:, Choices:, Not Fixed:, Discuss:, and
+                             Queued:. Print `  group: <IDs>` under a row whose issue names a group.
+                             End with Done: <n> fixed, <n> skipped.
   ingest   <dir> [<name>...] Record each return file in <dir>/returns, then delete it. A block
                              with VERDICT: goes to validation.md, and a block with STATUS: goes to
                              fixes.md. With names, record only those files. A name is a file name
                              without `.txt`, such as `LOG-2` or `LOG-2+LOG-3`. STATUS: declined is
-                             accepted only for an unchecked issue without a decision, and its NOTE
-                             is the reason, which the entry records.
+                             accepted only for an unchecked issue without a decision, and only when
+                             FILES names no path. Its NOTE is the reason, which the entry records.
   set      <dir> <ID> [status=<status>] [decision=<text>] [note=<text>|note+=<text>]
            [reason=<text>]   Change one row of fixes.md. <status> is queued, in-progress, skipped,
                              or blocked. skipped and blocked need a reason, which the entry
-                             records. decision= sets the Decision cell and the entry's Decision
+                             records. status=queued on a declined row needs a non-empty
+                             decision=. decision= sets the Decision cell and the entry's Decision
                              line. A value of `-` reads that text from stdin. Pass free text this
                              way, through a heredoc with a quoted delimiter, so the shell expands
                              nothing in it. Only one of decision=, note=, note+=, and reason= may
@@ -61,10 +62,13 @@ Commands:
                              validation.md, write nothing.
 Each subagent writes its return block to `<dir>/returns/<ID>.txt`. A fixer unit of several rows
 uses the first ID of each row, joined with `+`, as in `LOG-2+LOG-3.txt`. A file MUST hold one block
-per row in its name and no other block. The prefixes of all IDs of an issue decide its policy: the
-first of behavior, design, performance (PERF), and style (STY) that one of them has. DES gives
-design, and every other prefix gives behavior. Exit codes: 0 success, 1 error, 2 usage error, 3 a
-rejected return file was kept.
+per row in its name and no other block.
+
+Each ID prefix gives a policy: DES gives design, PERF gives performance, STY gives style, and any
+other prefix gives behavior. An issue with several IDs gets the first of behavior, design,
+performance, and style that its IDs give.
+
+Exit codes: 0 success, 1 error, 2 usage error, 3 a rejected return file was kept.
 """
 
 import os
@@ -91,8 +95,12 @@ STATUSES = (
     "open", "validated", "unchecked", "queued", "awaiting-decision", "in-progress", "fixed",
     "blocked", "declined", "skipped", "rejected", "unclear",
 )
+WITH_REASON = ("skipped", "blocked", "declined")
 # The order decides the policy of an issue that several categories raised: the first one wins.
 POLICIES = ("behavior", "design", "performance", "style")
+# The Issue Format section and the argument hint of skills/deep-review/SKILL.md, and the --focus
+# case in skills/deep-review/scripts/prepare-review.sh, name these prefixes too, so the copies MUST
+# change together.
 POLICY_OF_PREFIX = {"DES": "design", "PERF": "performance", "STY": "style"}
 # Severities rank Blocking, Major, Suggestion, Style. SEVERITIES and BELOW_MAJOR in
 # shared-scripts/flow.py and the --min-sev case in skills/deep-review/scripts/prepare-review.sh copy
@@ -220,7 +228,7 @@ def normalize_paths(value):
         path = trim(path.replace("`", ""))
         while path.startswith("./"):
             path = path[2:]
-        path = re.sub(r":[0-9]+(-[0-9]+)?\Z", "", path)
+        path = LINE_NUMBERS.sub("", path)
         if path:
             out.append(f"`{path}`")
     return ", ".join(out)
@@ -364,19 +372,25 @@ class Section:
         self.title = title
         self.severity = None
         self.location = ""
-        self.in_location = False
 
-    def read_location(self, line):
-        """Adds `line` to the location when it belongs to the Location field. The field ends at the
-        next field, or at a blank line after its first text."""
+
+def location_text(lines):
+    """Returns the text of the Location field among an issue's `lines`. The field ends at the next
+    field, or at a blank line after its first text."""
+    text = ""
+    inside = False
+    for line in lines:
         field = FIELD.match(line)
         if field:
-            self.in_location = field.group(1) == "Location" and not self.location
+            if text:
+                break
+            inside = field.group(1) == "Location"
             line = field.group(2)
-        elif self.location and not trim(line):
-            self.in_location = False
-        if self.in_location:
-            self.location = trim(f"{self.location} {trim(line)}")
+        elif text and not trim(line):
+            break
+        if inside:
+            text = trim(f"{text} {trim(line)}")
+    return text
 
 
 class Report:
@@ -393,6 +407,7 @@ class Report:
         fence = None
         section = None
         in_header = True
+        bodies = []
         for i, line in enumerate(self.lines):
             if fence:
                 if fence_closes(line, fence):
@@ -412,16 +427,19 @@ class Report:
                     section = None
                     if level == 3 and line.startswith("### ["):
                         section = self.add_section(i)
+                        bodies.append([])
             elif in_header:
                 h = re.match(r"- \*\*(Date|Target|Base|Spec|Plan):\*\*(.*)", line)
                 if h:
                     self.header.setdefault(h.group(1), trim(h.group(2)))
             elif section:
-                section.read_location(line)
-                s = re.match(r"- \*\*Severity:\*\*(.*)", line)
-                if s and section.severity is None:
-                    section.severity = esc(flat(s.group(1)))
-        for section in self.sections:
+                bodies[-1].append(line)
+                if section.severity is None:
+                    s = re.match(r"- \*\*Severity:\*\*(.*)", line)
+                    if s:
+                        section.severity = esc(flat(s.group(1)))
+        for section, body in zip(self.sections, bodies):
+            section.location = location_text(body)
             section.severity = section.severity or "—"
 
     def add_section(self, i):
@@ -496,18 +514,19 @@ def changed(paths):
     return result.returncode != 0 or result.stdout.strip() != ""
 
 
-def location_files(location):
-    """Returns the footprint that the Location text names: each path in backticks that is a file in
-    the repository, without its line numbers. A shortened path, such as `flow.py` after
-    `shared-scripts/flow.py`, stands for the full path before it."""
-    top = git("rev-parse", "--show-toplevel").stdout.rstrip("\n")
+def location_files(location, top, tracked):
+    """Returns the footprint that the Location text names: each path in backticks, without its line
+    numbers, that resolves through its links to a file in `tracked`. `top` is the resolved
+    repository root, and `tracked` holds paths relative to it."""
     paths = []
     for span in code_spans(location):
         path = os.path.normpath(LINE_NUMBERS.sub("", trim(span)))
-        if path.startswith(("/", "../")) or any(full.endswith(f"/{path}") for full in paths):
+        if path.startswith(("/", "../")):
             continue
-        if os.path.isfile(os.path.join(top, path)):
-            paths.append(path)
+        full = os.path.realpath(os.path.join(top, path))
+        target = os.path.relpath(full, top)
+        if target in tracked and os.path.isfile(full):
+            paths.append(target)
     return union_files(", ".join(f"`{path}`" for path in paths))
 
 
@@ -555,7 +574,7 @@ def first_status(row, auto, letter=""):
     if not cells["verdict"].startswith("confirmed"):
         return cells["verdict"], ""
     judgment = cells["judgment"]
-    if judgment == "design" or cells["deviates"] == "yes":
+    if is_design_level(row):
         return "awaiting-decision", ""
     if judgment == "mechanical" and (auto or cells["risk"] != "high"):
         return "queued", ""
@@ -580,6 +599,12 @@ def shown_status(row, fixes_row):
 def needs_you(row, shown):
     return shown in ("awaiting-decision", "blocked", "unclear") or (
         shown == "validated" and needs_decision(row))
+
+
+def may_decline(row, validation):
+    vrow = validation.row_of.get(first_id(row.cells["id"]))
+    return (vrow is not None and vrow.cells["verdict"] == "unchecked"
+            and row.cells["decision"] == "—")
 
 
 def is_design_level(row):
@@ -752,12 +777,14 @@ class Validation(Table):
     def mark_unchecked(self, report):
         """Gives each open row with the policy style the verdict unchecked."""
         location_of = {id_: section.location for section in report.sections for id_ in section.ids}
+        top = os.path.realpath(git("rev-parse", "--show-toplevel").stdout.rstrip("\n"))
+        tracked = set(git("ls-files", "-z", "--full-name", "--", ":/").stdout.split("\0"))
         for row in self.rows:
             cells = row.cells
             if cells["verdict"] == "open" and policy(cells["id"]) == "style":
                 cells["verdict"] = "unchecked"
                 location = location_of.get(first_id(cells["id"]), "")
-                cells["footprint"] = esc(location_files(location)) or "—"
+                cells["footprint"] = esc(location_files(location, top, tracked)) or "—"
 
     def check(self, ret, block, id_, cites):
         verdict = field_keyword(block, "VERDICT")
@@ -842,7 +869,7 @@ class Fixes(Table):
     COLUMNS = ("id", "title", "severity", "decision", "status", "files", "note")
     HEADER = "| ID | Title | Severity | Decision | Status | Files Touched | Note |"
     MISSING = "Run fix first."
-    ADD_ROWS = "Run fix to add a row for each validated issue."
+    ADD_ROWS = "Run fix to add a row for each issue that has a verdict."
 
     def entry(self, row):
         return self.entries.setdefault(row.anchor(), [row.heading()])
@@ -868,7 +895,7 @@ class Fixes(Table):
     def set_status(self, row, status, reason="", tests=""):
         row.cells["status"] = status
         entry = drop_outcome(self.entry(row))
-        if status in ("skipped", "blocked", "declined"):
+        if status in WITH_REASON:
             if tests:
                 entry.append(f"- Tests: {tests}")
             entry.append(f"- Reason: {flat(reason)}")
@@ -882,24 +909,27 @@ class Fixes(Table):
             entry.insert(1, f"- Decision: {text}")
         self.entries[row.anchor()] = entry
 
-    def may_decline(self, row, validation):
-        vrow = validation.row_of.get(first_id(row.cells["id"]))
-        return (vrow is not None and vrow.cells["verdict"] == "unchecked"
-                and row.cells["decision"] == "—")
-
     def check(self, ret, block, id_, validation):
         status = field_keyword(block, "STATUS")
-        if status not in ("fixed", "blocked", "declined"):
-            ret.reject(f"{id_}: STATUS must be fixed, blocked, or declined.")
+        if may_decline(self.row_of[id_], validation):
+            allowed = ("fixed", "blocked", "declined")
+            expected = "fixed, blocked, or declined."
+        else:
+            allowed = ("fixed", "blocked")
+            expected = ("fixed or blocked. A fixer may decline only an issue with the verdict "
+                        "unchecked and no decision.")
+        if status not in allowed:
+            ret.reject(f"{id_}: STATUS must be {expected}")
             return
-        if status == "declined" and not self.may_decline(self.row_of[id_], validation):
-            ret.reject(f"{id_}: STATUS must be fixed or blocked. A fixer may decline only an issue "
-                       "with the verdict unchecked and no decision.")
         if block.get("NOTE", "") == "":
             ret.reject(f"{id_}: NOTE is empty.")
         files = block.get("FILES", "")
         if status == "fixed" and normalize_paths(files) == "" and trim(files).lower() != "none":
             ret.reject(f"{id_}: FILES is empty, but the status is fixed.")
+        named = normalize_paths(files)
+        if status == "declined" and named:
+            ret.reject(f"{id_}: FILES names {named}, but the status is declined. Undo those "
+                       "edits, then return FILES: none.")
         bad = bad_path(block.get("NEEDS", ""))
         if bad:
             ret.reject(f'{id_}: NEEDS entry "{bad}" must be one path '
@@ -957,11 +987,10 @@ class Fixes(Table):
             status = row.cells["status"]
             vrow = validation.row_of.get(first_id(row.cells["id"]))
             judgment = vrow.cells["judgment"] if vrow else "—"
-            deviates = vrow is not None and vrow.cells["deviates"] == "yes"
             if status in done:
                 done[status] += 1
             elif status == "awaiting-decision":
-                if deviates or judgment not in ("mechanical", "choice"):
+                if is_design_level(vrow) or judgment not in ("mechanical", "choice"):
                     parts["Discuss:"].append(row)
                 elif judgment == "mechanical":
                     parts["Approvals:"].append(row)
@@ -990,6 +1019,9 @@ class Fixes(Table):
                 "queued", "fixed", "in-progress"):
             die(f"{id_} is {row.cells['status']}, so it cannot start. "
                 "Only a row that is queued, fixed, or in-progress can start.")
+        if status == "queued" and row.cells["status"] == "declined" and not flat(decision or ""):
+            die(f"{id_} is declined, so status=queued needs decision=<text> to record the "
+                "override.")
         if status:
             self.set_status(row, status, reason)
         if decision is not None:
@@ -1062,7 +1094,7 @@ class Fixes(Table):
                 print(f"    first fixer: {unescape(trim(after))}")
             if cells["decision"] != "—":
                 print(f"    decision: {unescape(cells['decision'])}")
-            if self.may_decline(row, validation):
+            if may_decline(row, validation):
                 print("    verdict: unchecked")
             id_ = first_id(cells["id"])
             vrow = validation.row_of.get(id_)
@@ -1097,7 +1129,7 @@ def return_files(returns):
             if name.endswith(".txt") and not name.startswith(".")]
 
 
-def ingest_return(folder, ret, cites):
+def ingest_return(folder, ret, cites, validation):
     """Records the return in validation.md or fixes.md, and returns that file, or None when the
     return is rejected. Neither file is saved."""
     if not ret.blocks:
@@ -1119,7 +1151,7 @@ def ingest_return(folder, ret, cites):
         return None
     if kinds == {"STATUS"}:
         doc = Fixes(folder, required=True)
-        doc.ingest(ret, Validation(folder))
+        doc.ingest(ret, validation)
     else:
         doc = Validation(folder, required=True)
         doc.ingest(ret, cites)
@@ -1135,6 +1167,7 @@ def ingest_files(folder, names, cites, quiet=False):
     paths = [f"{returns}/{name}.txt" for name in names] if names else return_files(returns)
     found = False
     failed = 0
+    validation = Validation(folder)
     for path in paths:
         if not os.path.isfile(path):
             if names:
@@ -1142,7 +1175,7 @@ def ingest_files(folder, names, cites, quiet=False):
                 failed = failed or 1
             continue
         found = True
-        doc = ingest_return(folder, Return(path), cites)
+        doc = ingest_return(folder, Return(path), cites, validation)
         if doc is None:
             print(f"ERROR: kept '{path}'. Run its subagent again, then run ingest again.",
                   file=sys.stderr)
@@ -1182,13 +1215,13 @@ def run_validate(folder, args):
     print(f"RETURNS={returns}")
     print(f"SPEC={spec}")
     print(f"PLAN={plan}")
-    code = ingest_files(folder, [], report.cites(), quiet=True)
     # Leftover returns go in first, so that a verdict from an earlier session is kept.
+    code = ingest_files(folder, [], report.cites(), quiet=True)
     doc = Validation(folder)
     doc.mark_unchecked(report)
     doc.save()
     open_rows = [row for row in doc.rows if row.cells["verdict"] == "open"]
-    for name in POLICIES:
+    for name in POLICIES[:-1]:
         rows = [row for row in open_rows if policy(row.cells["id"]) == name]
         if rows:
             print(f"{name}:")
@@ -1363,7 +1396,7 @@ def status_detail(issue, validation, fixes):
         return f"changed: {files or 'none'}"
     if shown in ("rejected", "unclear"):
         return f"reason: {validation.value(id_, 'Evidence')}"
-    if shown in ("blocked", "skipped", "declined"):
+    if shown in WITH_REASON:
         return f"reason: {fixes.value(id_, 'Reason')}"
     if shown == "queued" and issue.fixes_row.cells["decision"] != "—":
         return f"decision: {unescape(issue.fixes_row.cells['decision'])}"
