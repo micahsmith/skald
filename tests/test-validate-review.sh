@@ -659,3 +659,154 @@ test_validation_accepts_a_report_with_a_floor_line() {
   assert_status 0
   assert_eq 'Open: 3' "$(printf '%s\n' "$stdout" | tail -n 1)"
 }
+
+# Prints the ID cell of each row that $stdout lists under the policy label $1, one per line.
+policy_ids() {
+  printf '%s\n' "$stdout" | awk -v label="$1:" '
+    $0 == label { on = 1; next }
+    on && !/^[|] / { exit }
+    on { split($0, f, " [|] "); sub(/^[|] /, "", f[1]); print f[1] }'
+}
+
+# Prints the policy labels in $stdout, one per line.
+policy_labels() {
+  printf '%s\n' "$stdout" | grep -E '^[a-z]+:$' || true
+}
+
+last_line() {
+  printf '%s\n' "$stdout" | tail -n 1
+}
+
+# Prints cell $2 of the validation.md row whose ID cell is $1, counted from 1.
+cell() {
+  row "$1" | awk -F' [|] ' -v n="$2" '{ sub(/^[|] /, "", $1); sub(/ [|]$/, "", $NF); print $n }'
+}
+
+verdict_of() {
+  cell "$1" 4
+}
+
+footprint_of() {
+  cell "$1" 8
+}
+
+# plan-2026-12-29.md T1
+test_each_issue_gets_the_policy_of_its_categories() {
+  review_with_issues "[LOG-1]|One|Suggestion" "[EXT-1]|Two|Suggestion" "[DES-1]|Three|Suggestion" \
+    "[PERF-1]|Four|Suggestion" "[DES-2] [PERF-2]|Five|Suggestion" \
+    "[LOG-4] [STY-1]|Six|Suggestion" "[ODD-1]|Seven|Suggestion"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq "$(printf '%s\n' behavior: design: performance:)" "$(policy_labels)"
+  assert_eq "$(printf '%s\n' EXT-1 LOG-1 'LOG-4, STY-1' ODD-1)" "$(policy_ids behavior | sort)"
+  assert_eq "$(printf '%s\n' DES-1 'DES-2, PERF-2')" "$(policy_ids design | sort)"
+  assert_eq PERF-1 "$(policy_ids performance)"
+  assert_eq 'Open: 7' "$(last_line)"
+}
+
+# plan-2026-12-29.md T2
+test_id_order_in_a_heading_does_not_change_the_policy() {
+  review_with_issues "[STY-1] [LOG-1]|One|Suggestion" "[STY-2] [PERF-1]|Two|Suggestion"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq 'STY-1, LOG-1' "$(policy_ids behavior)"
+  assert_eq 'STY-2, PERF-1' "$(policy_ids performance)"
+  assert_eq open "$(verdict_of 'STY-1, LOG-1')"
+  assert_eq open "$(verdict_of 'STY-2, PERF-1')"
+}
+
+# plan-2026-12-29.md T3
+test_category_and_not_severity_makes_an_issue_unchecked() {
+  review_with_issues "[STY-1]|One|Major" "[LOG-1]|Two|Style"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq unchecked "$(verdict_of STY-1)"
+  assert_eq open "$(verdict_of LOG-1)"
+  assert_eq 'Open: 1' "$(last_line)"
+}
+
+# plan-2026-12-29.md T4
+test_unchecked_footprint_holds_the_files_of_the_location() {
+  setup_repo
+  mkdir lib
+  echo 'echo g' > lib/g.sh
+  git add lib/g.sh
+  git commit -q -m lib
+  TARGET=$(git rev-parse --short=7 HEAD)
+  review_with_issues '[STY-1]|One|Style|`a.sh:1-3`, `b.sh:4`' \
+    '[STY-2]|Two|Style|`lib/g.sh:2`, `g.sh:9` (called from `run_all`),
+`c.sh:5, 7`' \
+    '[STY-3]|Three|Style|
+- `d.sh:1` (147 cols), `:9`' \
+    '[STY-4]|Four|Style|the whole branch'
+  run triage validate "$D"
+  assert_status 0
+  assert_eq '`a.sh`, `b.sh`' "$(footprint_of STY-1)"
+  assert_eq '`lib/g.sh`, `c.sh`' "$(footprint_of STY-2)"
+  assert_eq '`d.sh`' "$(footprint_of STY-3)"
+  assert_eq '—' "$(footprint_of STY-4)"
+}
+
+# added: extends plan-2026-12-29.md T4
+test_unchecked_footprint_leaves_out_repeated_and_missing_files() {
+  review_with_issues '[STY-1]|One|Style|`a.sh:1`, `missing.sh:2`, `a.sh:9`' \
+    '[STY-2]|Two|Style|`missing.sh:2`'
+  run triage validate "$D"
+  assert_status 0
+  assert_eq '| STY-1 | One | Style | unchecked | — | — | — | `a.sh` |' "$(row STY-1)"
+  assert_eq '| STY-2 | Two | Style | unchecked | — | — | — | — |' "$(row STY-2)"
+}
+
+# plan-2026-12-29.md T5
+test_report_with_only_style_issues_has_nothing_to_validate() {
+  review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Style"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq 'Open: 0' "$(last_line)"
+  assert_eq "" "$(policy_labels)"
+  cp "$D/validation.md" "$SANDBOX/before.md"
+  run triage validate "$D"
+  assert_status 0
+  assert_eq 'Open: 0' "$(last_line)"
+  assert_eq "" "$(policy_labels)"
+  cmp -s "$D/validation.md" "$SANDBOX/before.md" || fail "the second validate changed validation.md"
+}
+
+# plan-2026-12-29.md T6
+test_one_return_file_records_three_performance_verdicts() {
+  review_with_issues "[PERF-1]|One|Suggestion" "[PERF-2]|Two|Suggestion" "[PERF-3]|Three|Suggestion"
+  run triage validate "$D"
+  assert_status 0
+  confirmed PERF-1 mechanical low no a.sh
+  confirmed PERF-2 mechanical low no b.sh
+  verdict PERF-3 rejected
+  local joined=$D/returns/PERF-1+PERF-2+PERF-3.txt
+  cat "$D/returns/PERF-1.txt" "$D/returns/PERF-2.txt" "$D/returns/PERF-3.txt" > "$joined"
+  rm "$D/returns/PERF-1.txt" "$D/returns/PERF-2.txt" "$D/returns/PERF-3.txt"
+  run triage ingest "$D" PERF-1+PERF-2+PERF-3
+  assert_status 0
+  assert_eq confirmed "$(verdict_of PERF-1)"
+  assert_eq confirmed "$(verdict_of PERF-2)"
+  assert_eq rejected "$(verdict_of PERF-3)"
+  assert_missing "$joined"
+}
+
+# plan-2026-12-29.md T13
+test_review_from_before_the_policies_keeps_its_verdicts() {
+  VALIDATION='| STY-1 | One | Style | confirmed | mechanical | low | — | `a.sh` |
+| STY-2 | Two | Style | open | — | — | — | — |
+
+<a id="sty-1"></a>
+### [STY-1] One
+- Evidence: r'
+  review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Style" "[STY-3]|Three|Style"
+  mkdir -p "$D/returns"
+  verdict STY-2 rejected
+  run triage validate "$D"
+  assert_status 0
+  assert_eq confirmed "$(verdict_of STY-1)"
+  assert_eq rejected "$(verdict_of STY-2)"
+  assert_eq unchecked "$(verdict_of STY-3)"
+  run triage fix "$D"
+  assert_status 0
+}

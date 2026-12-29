@@ -493,3 +493,42 @@ test_run_folder_changes_neither_numbering_nor_search() {
   assert_status 0
   assert_eq "$W/reviews/03-change-spec-flow" "$(value REVIEW_DIR)"
 }
+
+# plan-2026-12-29.md T14
+test_focus_line_names_the_categories_before_the_floor() {
+  setup_repo
+  run prep --work-dir "$W" --focus LOG+DES --min-sev Major
+  assert_status 0
+  assert_eq "$(printf '%s\n' '- **Focus:** LOG, DES' '- **Floor:** Major')" "$(header | tail -n 2)"
+  run prep --work-dir "$W"
+  assert_status 0
+  if header | grep -q '^- \*\*Focus:\*\*'; then
+    fail "$(printf 'the header without --focus has a Focus line:\n%s' "$(header)")"
+  fi
+}
+
+# Runs the prep script with --focus $1, and checks that it stops with one ERROR line that names
+# --focus, and creates no review directory.
+assert_bad_focus() {
+  run prep --work-dir "$W" --focus "$1"
+  [ "$status" -eq 1 ] || fail "--focus '$1' exited $status. stderr: $stderr"
+  local errors
+  errors=$(printf '%s\n' "$stderr" | grep '^ERROR:') || fail "--focus '$1' printed no ERROR line"
+  assert_eq 1 "$(printf '%s\n' "$errors" | wc -l | tr -d ' ')"
+  assert_contains "$errors" --focus
+  [ ! -d "$W/reviews" ] || assert_eq "" "$(ls -A "$W/reviews")"
+}
+
+# plan-2026-12-29.md T15
+test_bad_focus_creates_no_review_dir() {
+  setup_repo
+  local list
+  for list in '' LOG+FOO LOG+LOG LOG+ log; do assert_bad_focus "$list"; done
+}
+
+# added: extends plan-2026-12-29.md T15
+test_focus_with_an_empty_element_or_a_comma_creates_no_review_dir() {
+  setup_repo
+  local list
+  for list in +LOG LOG++DES LOG,DES; do assert_bad_focus "$list"; done
+}

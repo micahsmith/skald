@@ -1305,3 +1305,113 @@ test_skill_states_the_floor() {
   printf '%s\n' "$text" | grep -F 'below the floor' | grep -q -F validated ||
     fail "no sentence of fix-review's SKILL.md says an issue below the floor stays validated"
 }
+
+# Writes the declined fixer return of ID $1, with NOTE $2.
+declined_return() {
+  printf 'ID: %s\nSTATUS: declined\nFILES: none\nTESTS: none — not run (nothing changed)\nNEEDS: none\nNOTE: %s\n' \
+    "$1" "$2" > "$D/returns/$1.txt"
+}
+
+# Builds a review whose only issue is STY-1, and starts its fixer.
+started_style_issue() {
+  review_with_issues "[STY-1]|Long function|Style"
+  run triage validate "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  run triage start "$D" 1
+  assert_status 0
+}
+
+# plan-2026-12-29.md T7
+test_unchecked_issue_is_queued_in_every_mode_and_a_floor_holds_it_back() {
+  local options
+  for options in '' --auto '--auto --leave-choices' '--min-sev Major'; do
+    review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Major"
+    run triage validate "$D"
+    assert_status 0
+    run triage fix "$D" $options
+    assert_status 0
+    case $options in
+      --min-sev*) assert_eq 'STY-2 queued' "$(statuses)" ;;
+      *) assert_eq "$(printf '%s\n' 'STY-1 queued' 'STY-2 queued')" "$(statuses | sort)" ;;
+    esac
+  done
+}
+
+# plan-2026-12-29.md T8
+test_declined_return_is_recorded_with_its_reason() {
+  local reason='The project guide asks for this form.'
+  started_style_issue
+  assert_contains "$stdout"$'\n' $'\n    verdict: unchecked\n'
+  declined_return STY-1 "$reason"
+  run triage ingest "$D"
+  assert_status 0
+  assert_contains "$stdout" "STY-1: declined. $reason"
+  assert_eq declined "$(status_of STY-1)"
+  assert_contains "$(entry sty-1)"$'\n' $'\n'"- Reason: $reason"$'\n'
+  assert_contains "$(line_of STY-1)" "$reason"
+  run triage summary "$D"
+  assert_status 0
+  assert_contains "$stdout" 'Needs you: none'
+}
+
+# plan-2026-12-29.md T9
+test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
+  review_with_issues "[STY-1]|One|Style" "[LOG-1]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  confirmed LOG-1 mechanical low no b.sh
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  run triage start "$D" 2
+  assert_status 0
+  assert_eq in-progress "$(status_of STY-1)"
+  assert_eq in-progress "$(status_of LOG-1)"
+
+  declined_return STY-1 ''
+  run triage ingest "$D" STY-1
+  assert_status 3
+  [ -f "$D/returns/STY-1.txt" ] || fail "the refused return of STY-1 was deleted"
+  assert_eq in-progress "$(status_of STY-1)"
+
+  declined_return LOG-1 'The project guide asks for this form.'
+  run triage ingest "$D" LOG-1
+  assert_status 3
+  [ -f "$D/returns/LOG-1.txt" ] || fail "the refused return of LOG-1 was deleted"
+  assert_eq in-progress "$(status_of LOG-1)"
+
+  local before
+  before=$(snapshot)
+  run triage set "$D" STY-1 status=declined
+  assert_status 1
+  assert_eq "$before" "$(snapshot)"
+}
+
+# plan-2026-12-29.md T10
+test_user_can_override_a_declined_issue() {
+  started_style_issue
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  assert_eq STY-1 "$(part 'Not Fixed:')"
+
+  run triage set "$D" STY-1 status=queued decision=- <<'EOF2'
+User chose to split the function.
+EOF2
+  assert_status 0
+  run triage start "$D" 1
+  assert_status 0
+  assert_contains "$stdout" 'decision: User chose to split the function.'
+  case $stdout in *verdict:*) fail "start printed a verdict line: $stdout" ;; esac
+  case $(entry sty-1) in *Reason:*) fail "the entry has a Reason line: $(entry sty-1)" ;; esac
+
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 3
+  assert_eq in-progress "$(status_of STY-1)"
+}

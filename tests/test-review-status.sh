@@ -366,3 +366,44 @@ test_search_block_is_in_three_skills() {
       "$(grep -A 1 -xF '<!-- shared: find-review-dir -->' "$REPO/skills/$name/SKILL.md")"
   done
 }
+
+# plan-2026-12-29.md T11
+test_unchecked_issue_shows_its_own_status() {
+  review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  run triage fix "$D" --auto --min-sev Major
+  assert_status 0
+  run triage summary "$D"
+  assert_status 0
+  local counts verdicts
+  counts=$(printf '%s\n' "$stdout" | grep '^Statuses:')
+  verdicts=$(printf '%s\n' "$stdout" | grep '^Verdicts:')
+  assert_contains "$counts" '1 queued'
+  assert_contains "$counts" '1 unchecked'
+  case $counts in *validated*) fail "the Statuses line counts validated: $counts" ;; esac
+  case $verdicts in *' 2 unchecked') ;; *) fail "the Verdicts line ends otherwise: $verdicts" ;; esac
+  assert_contains "$(line_of STY-1)" '**unchecked**'
+  assert_word "$(part_ids 'All other issues')" STY-1
+}
+
+# plan-2026-12-29.md T12
+test_issues_that_conflict_with_the_spec_or_plan_come_first() {
+  setup_repo
+  with_spec
+  review_with_issues "[LOG-1]|One|Major" "[LOG-2]|Two|Suggestion" "[DES-1]|Three|Style"
+  run triage validate "$D"
+  assert_status 0
+  verdict LOG-1 unclear
+  confirmed LOG-2 mechanical low 'yes — spec §2 Goals' b.sh
+  confirmed DES-1 design low no c.sh
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D" --auto
+  assert_status 0
+  run triage summary "$D"
+  assert_status 0
+  assert_eq "$(printf '%s\n' LOG-2 DES-1 LOG-1)" \
+    "$(printf '%s\n' "$stdout" | awk 'on { print $1 } /^Needs you:/ { on = 1 }')"
+  assert_eq 'LOG-2 DES-1 LOG-1' "$(part_ids 'Needs you')"
+}
