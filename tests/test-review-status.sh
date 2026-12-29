@@ -233,19 +233,19 @@ test_validated_choice_needs_you_and_low_mechanical_does_not() {
 
 test_parts_sort_by_severity_then_id() {
   setup_repo
-  write_report "[STY-1]|Long function|Style" "[LOG-10]|Ten|Major" "[SEC-1]|One|Blocking" \
+  write_report "[COM-1]|Long function|Style" "[LOG-10]|Ten|Major" "[SEC-1]|One|Blocking" \
     "[LOG-2]|Two|Major" "[ODD-1]|Odd|Critical"
   run triage validate "$D"
   assert_status 0
   render
-  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'All other issues')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 COM-1" "$(part_ids 'All other issues')"
   assert_eq None. "$(part_ids 'Needs you')"
   assert_eq 'Blocking · **open**' "$(line_of SEC-1)"
   local id
-  for id in STY-1 LOG-10 SEC-1 LOG-2 ODD-1; do verdict "$id" unclear; done
+  for id in COM-1 LOG-10 SEC-1 LOG-2 ODD-1; do verdict "$id" unclear; done
   run triage ingest "$D"
   assert_status 0
-  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'Needs you')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 COM-1" "$(part_ids 'Needs you')"
   assert_eq None. "$(part_ids 'All other issues')"
 }
 
@@ -269,8 +269,8 @@ EOF
     "$(line_of LOG-3)"
   assert_eq 'Suggestion · confirmed-alt · design · **awaiting-decision** — needs a decision: design · [validation](validation.md#des-2) · [fixes](fixes.md#des-2)' \
     "$(line_of DES-2)"
-  assert_eq 'Style · confirmed · mechanical · deviates · **awaiting-decision** — needs a decision: deviates · [validation](validation.md#sty-1) · [fixes](fixes.md#sty-1)' \
-    "$(line_of STY-1)"
+  assert_eq 'Style · confirmed · mechanical · deviates · **awaiting-decision** — needs a decision: deviates · [validation](validation.md#com-1) · [fixes](fixes.md#com-1)' \
+    "$(line_of COM-1)"
   assert_eq 'Blocking · rejected · **rejected** — reason: guarded at a.sh:3 · [validation](validation.md#sec-1) · [fixes](fixes.md#sec-1)' \
     "$(line_of SEC-1)"
   assert_eq 'Major · unclear · **unclear** — reason: r · [validation](validation.md#sec-2) · [fixes](fixes.md#sec-2)' \

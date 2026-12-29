@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Usage: prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE]
-#                          [--plan FILE] [--base DIR] [--min-sev SEVERITY] [TARGET] [BASE]
+#                          [--plan FILE] [--base DIR] [--min-sev SEVERITY] [--focus LIST]
+#                          [TARGET] [BASE]
 #   TARGET     Branch/ref under review. Defaults to the current branch (HEAD).
 #   BASE       Branch/ref to compare against. Defaults to the first existing
 #              of: main, master (local, then origin/*). The skill passes the
@@ -21,6 +22,8 @@ set -euo pipefail
 #   --base     Base directory when there is no work directory.
 #   --min-sev  Floor of the review: Blocking, Major, Suggestion, or Style. The
 #              report header names it.
+#   --focus    Categories to review: one or more of SEC, PERF, LOG, COM, DES, and
+#              STY, joined by +, each at most once. The report header names them.
 #
 # The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
 # when the base is named reviews. The base is the work directory, else --base.
@@ -45,12 +48,14 @@ PLAN_ARG=""
 BASE_DIR_ARG=""
 FLOOR=""
 FLOOR_GIVEN=0
+FOCUS=""
+FOCUS_GIVEN=0
 positional=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --no-fetch) FETCH=0 ;;
     --fetch) FETCH=1 ;;
-    --label|--work-dir|--spec|--plan|--base|--min-sev)
+    --label|--work-dir|--spec|--plan|--base|--min-sev|--focus)
       [ "$#" -ge 2 ] || die "$1 needs a value" "Pass it as $1 <value>"
       case "$1" in
         --label) LABEL="$2"; LABEL_GIVEN=1 ;;
@@ -59,6 +64,7 @@ while [ "$#" -gt 0 ]; do
         --plan) PLAN_ARG="$2" ;;
         --base) BASE_DIR_ARG="$2" ;;
         --min-sev) FLOOR="$2"; FLOOR_GIVEN=1 ;;
+        --focus) FOCUS="$2"; FOCUS_GIVEN=1 ;;
       esac
       shift ;;
     --*) die "unknown option '$1'" "Pass only the options that the usage in prepare-review.sh lists" ;;
@@ -94,6 +100,24 @@ if [ "$FLOOR_GIVEN" -eq 1 ]; then
     *) die "floor '$FLOOR' is not a severity" \
          "Pass Blocking, Major, Suggestion, or Style to --min-sev, spelled exactly" ;;
   esac
+fi
+
+FOCUS_NAMES=""
+if [ "$FOCUS_GIVEN" -eq 1 ]; then
+  rest="$FOCUS+"
+  while [ -n "$rest" ]; do
+    prefix="${rest%%+*}"
+    rest="${rest#*+}"
+    case "$prefix" in
+      SEC|PERF|LOG|COM|DES|STY) ;;
+      *) die "--focus '$FOCUS' holds '$prefix', which is not a category prefix" \
+           "Pass one or more of SEC, PERF, LOG, COM, DES, and STY, joined by +" ;;
+    esac
+    case ", $FOCUS_NAMES," in
+      *", $prefix,"*) die "--focus '$FOCUS' repeats the prefix '$prefix'" "Pass each prefix once" ;;
+    esac
+    FOCUS_NAMES="${FOCUS_NAMES:+$FOCUS_NAMES, }$prefix"
+  done
 fi
 
 [ -n "$WORK_ARG$SPEC_ARG$PLAN_ARG$BASE_DIR_ARG" ] ||
@@ -302,5 +326,6 @@ echo "- **Target:** \`$TARGET_NAME\` at \`$TARGET_SHORT\`"
 echo "- **Base:** \`$BASE\` (merge-base \`$(git rev-parse --short=7 "$MERGE_BASE")\`)"
 echo "- **Spec:** $(header_path "$SPEC_PATH")"
 echo "- **Plan:** $(header_path "$PLAN_PATH")"
+[ -z "$FOCUS_NAMES" ] || echo "- **Focus:** $FOCUS_NAMES"
 [ -z "$FLOOR" ] || echo "- **Floor:** $FLOOR"
 echo "=== end prep ==="

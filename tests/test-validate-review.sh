@@ -9,7 +9,7 @@ TABLE='| ID | Title | Severity | Verdict | Judgment | Risk | Deviates | Footprin
 write_default_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" \
     "[LOG-1] [LOG-2]|Logger drops levels|Major" "[LOG-3]|Log grows without bound|Major" \
-    "[DES-1]|Two copies of the retry limit|Suggestion" "[STY-1]|Long function|Style"
+    "[DES-1]|Two copies of the retry limit|Suggestion" "[COM-1]|Long function|Style"
 }
 
 # Sets up the repository and the default report, then runs validate.
@@ -51,7 +51,7 @@ test_validate_creates_one_open_row_per_issue() {
 | LOG-1, LOG-2 | Logger drops levels | Major | open | — | — | — | — |
 | LOG-3 | Log grows without bound | Major | open | — | — | — | — |
 | DES-1 | Two copies of the retry limit | Suggestion | open | — | — | — | — |
-| STY-1 | Long function | Style | open | — | — | — | — |
+| COM-1 | Long function | Style | open | — | — | — | — |
 "
   [ -d "$D/returns" ] || fail "no returns directory"
   assert_contains "$stdout" "RETURNS=$ABS_D/returns"
@@ -204,10 +204,10 @@ test_no_spec_or_plan_records_a_dash() {
 
 test_rejected_row_has_dashes() {
   validated_default
-  write_return STY-1 rejected
+  write_return COM-1 rejected
   run triage ingest "$D"
   assert_status 0
-  assert_eq '| STY-1 | Long function | Style | rejected | — | — | — | — |' "$(row STY-1)"
+  assert_eq '| COM-1 | Long function | Style | rejected | — | — | — | — |' "$(row COM-1)"
 }
 
 test_validate_prints_absolute_spec_and_plan() {
@@ -240,7 +240,7 @@ test_report_stays_byte_identical() {
   write_return LOG-1 confirmed-alt design high 'FIX: z'
   write_return LOG-3 rejected
   write_return DES-1 unclear
-  write_return STY-1 confirmed mechanical medium
+  write_return COM-1 confirmed mechanical medium
   run triage ingest "$D"
   assert_status 0
   cmp -s "$D/report.md" "$SANDBOX/report-before.md" || fail "report.md changed"
@@ -299,7 +299,7 @@ test_report_without_issues_validates() {
 test_summary_counts_and_lists_decisions() {
   setup_repo
   with_spec
-  write_report "[STY-1]|Long function|Style" "[LOG-10]|Ten|Major" "[DES-1]|Two limits|Suggestion" \
+  write_report "[COM-2]|Long function|Style" "[LOG-10]|Ten|Major" "[DES-1]|Two limits|Suggestion" \
     "[LOG-2]|Two|Major" "[SEC-1]|Certs|Blocking" "[COM-1]|Old callers|Major" "[PERF-1]|Slow|Blocking"
   run triage validate "$D"
   assert_status 0
@@ -309,19 +309,19 @@ test_summary_counts_and_lists_decisions() {
     'DEVIATES: no'
   write_return COM-1 confirmed-alt design low 'FIX: z' 'DEVIATES: no'
   write_return DES-1 confirmed mechanical low 'DEVIATES: yes — spec §2 Goals'
-  write_return STY-1 unclear
+  write_return COM-2 unclear
   write_return PERF-1 rejected
   run triage ingest "$D"
   assert_status 0
   run triage summary "$D"
   assert_status 0
-  assert_eq "Verdicts: 0 open, 4 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear
+  assert_eq "Verdicts: 0 open, 4 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear, 0 unchecked
 Needs you:
 COM-1 | Major | validated | Old callers
+DES-1 | Suggestion | validated | Two limits
 LOG-2 | Major | validated | Two
 LOG-10 | Major | validated | Ten
-DES-1 | Suggestion | validated | Two limits
-STY-1 | Style | unclear | Long function" "$stdout"
+COM-2 | Style | unclear | Long function" "$stdout"
 }
 
 test_summary_with_no_decisions_says_none() {
@@ -331,7 +331,7 @@ test_summary_with_no_decisions_says_none() {
   assert_status 0
   run triage summary "$D"
   assert_status 0
-  assert_eq "Verdicts: 4 open, 1 confirmed, 0 confirmed-alt, 0 rejected, 0 unclear
+  assert_eq "Verdicts: 4 open, 1 confirmed, 0 confirmed-alt, 0 rejected, 0 unclear, 0 unchecked
 Needs you: none" "$stdout"
 }
 

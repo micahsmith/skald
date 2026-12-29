@@ -39,14 +39,14 @@ def rank(severity):
 
 
 # VERDICTS copies VERDICTS in skills/validate-review/scripts/triage.py. CONFIRMED copies the
-# verdicts that shown_status in triage.py counts as validated: all but open, rejected, and unclear.
-# The copies MUST change together.
-VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear")
+# verdicts that shown_status in triage.py counts as validated: all but the verdicts of
+# SHOWN_AS_VERDICT. The copies MUST change together.
+VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear", "unchecked")
 CONFIRMED = ("confirmed", "confirmed-alt")
 # The verdicts that shown_status in triage.py shows as themselves. Every other verdict shows as
 # validated. test_rank_and_verdict_copies_agree in tests/test-prepare-review.sh compares this copy
 # with triage.py's.
-SHOWN_AS_VERDICT = ("open", "rejected", "unclear")
+SHOWN_AS_VERDICT = ("open", "rejected", "unclear", "unchecked")
 # The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
 # a fixed row.
 NEEDS_USER = ("unclear", "blocked", "awaiting-decision")

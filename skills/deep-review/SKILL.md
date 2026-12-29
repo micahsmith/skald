@@ -1,7 +1,7 @@
 ---
 name: deep-review
-description: Runs a read-only deep review of a branch with six focuses (security and privacy, performance, logic, compatibility, design, style) and writes a consolidated report.
-argument-hint: "[target] [base] [--work-dir DIR] [--spec FILE] [--plan FILE] [--base DIR] [--label LABEL] [--min-sev SEVERITY] — base defaults to the project's base branch, else `main`/`master`"
+description: Runs a read-only deep review of a branch and writes a consolidated report. Covers security and privacy, performance, logic, compatibility, design, and style, or only the focuses that the caller names.
+argument-hint: "[target] [base] [--work-dir DIR] [--spec FILE] [--plan FILE] [--base DIR] [--label LABEL] [--min-sev SEVERITY] [--focus SEC+PERF+LOG+COM+DES+STY] — base defaults to the project's base branch, else `main`/`master`"
 disable-model-invocation: true
 ---
 
@@ -34,6 +34,9 @@ script as the same flag:
 - `--label <label>`: the name of the review directory after its number.
 - `--min-sev <severity>`: the floor, which is `Blocking`, `Major`, `Suggestion`, or `Style`. The
   review reports only the issues at or above the floor.
+- `--focus <list>`: the focuses to review, as ID prefixes joined by `+`, such as `LOG+DES`. The
+  prefixes are `SEC`, `PERF`, `LOG`, `COM`, `DES`, and `STY`, and the Issue Format section names the
+  focus of each. Without this option, the review covers all six.
 
 Pass `--no-fetch` to the prep script when the user asks to skip the fetch or is offline.
 
@@ -56,7 +59,7 @@ Run the prep script with the resolved references and options:
 
 ```sh
 bash scripts/prepare-review.sh [--no-fetch] [--label LABEL] [--work-dir DIR] [--spec FILE] \
-  [--plan FILE] [--base DIR] [--min-sev SEVERITY] [TARGET] [BASE]
+  [--plan FILE] [--base DIR] [--min-sev SEVERITY] [--focus LIST] [TARGET] [BASE]
 ```
 
 The script prints the values that later steps use: `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`,
@@ -78,8 +81,9 @@ changes.
 
 ### 3. Parallel Fan-Out
 
-Launch the six reviewers in parallel, as six `Agent` calls in one message. Give each reviewer the
-same context and its own focus:
+Launch one reviewer for each focus in the `--focus` list. Without that option, launch one for each
+of the six focuses below. Launch the reviewers in parallel, as one `Agent` call each in one message.
+Give each reviewer the same context and its own focus:
 
 - `WORKDIR`, `MERGE_BASE`, `TARGET_SHA`, `DIFF_CMD`, the diffstat, and the changed-file list.
 - `SPEC_PATH` and `PLAN_PATH`, the spec and the plan of the change, each when it is not `none`.
@@ -94,10 +98,10 @@ reports. Do not paste the diff into the prompts.
 
 Each reviewer MUST run `DIFF_CMD` itself and read the whole diff, test files included. A reviewer
 MAY read any code under `WORKDIR`. A reviewer is done when it has checked every changed hunk against
-each item of its focus and has run its passes. Launch all six reviewers however small the diff is.
-A reviewer MAY report "No issues found".
+each item of its focus and has run its passes. Launch all of these reviewers however small the diff
+is. A reviewer MAY report "No issues found".
 
-The six focuses:
+The focuses:
 
 - **Security and Privacy**
   - Leaked secrets
@@ -217,13 +221,13 @@ candidate writes "None." under the heading.
 
 ### 4. Consolidated Report
 
-Collate, deduplicate, and organize the six reports. Do not overrule a reviewer: every issue a
+Collate, deduplicate, and organize the reports. Do not overrule a reviewer: every issue a
 reviewer flags MUST reach the final report. Merge an issue raised by several reviewers into a single
 entry that names every ID which reported it. A merged entry MUST have the heading
 `### [A] [B] <title>`, with each ID in its own brackets and one space between them. A merged entry
 MUST have a single Context block and at most one Failure Scenario. Rewrite each rather than concatenating versions from each reviewer.
 
-Collect the "Considered, Not Reported" rows of all six reports into one table. Add a `Reviewer`
+Collect the "Considered, Not Reported" rows of all reports into one table. Add a `Reviewer`
 column that names the focus. Merge rows that describe the same candidate, and name every reviewer
 that dropped it. Leave out a row when another reviewer reported the same problem as an issue. In
 that case, add one sentence to the issue's Confidence Note. The sentence names the reviewer that
@@ -270,7 +274,8 @@ The final report MUST use this format:
 1. **Header.** The lines under `=== report header ===`, exactly as the prep script printed them.
 2. **What This Branch Does.** The first pass summary from step 2.
 3. **Summary.** Under the heading `## Summary` (level 2, no number), a table of issue counts per
-   severity per focus followed by the list of blocking issues.
+   severity per focus, followed by the list of blocking issues. Leave out of the table each focus
+   that did not run.
 4. **Issues by Severity.** Issues in order: Blocking → Major → Suggestion → Style. Each issue keeps
    its ID and focus tag.
 5. **Considered, Not Reported.** The merged table from step 4. Sort its rows by reason:

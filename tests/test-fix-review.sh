@@ -87,7 +87,7 @@ test_first_statuses_interactive() {
 | LOG-3 | Rotation loses lines | Major | — | awaiting-decision | \`c.sh\` | — |
 | DES-1 | Two copies of the retry limit | Suggestion | — | awaiting-decision | \`d.sh\` | — |
 | DES-2 | Config read in two places | Suggestion | — | awaiting-decision | \`e.sh\` | — |
-| STY-1 | Long function | Style | — | awaiting-decision | \`f.sh\` | — |
+| COM-1 | Long function | Style | — | awaiting-decision | \`f.sh\` | — |
 
 <a id=\"sec-1\"></a>
 ### [SEC-1] README turns off certificate checks
@@ -110,8 +110,8 @@ test_first_statuses_interactive() {
 <a id=\"des-2\"></a>
 ### [DES-2] Config read in two places
 
-<a id=\"sty-1\"></a>
-### [STY-1] Long function
+<a id=\"com-1\"></a>
+### [COM-1] Long function
 "
   [ -d "$D/returns" ] || fail "no returns directory"
 }
@@ -125,7 +125,7 @@ LOG-2 queued
 LOG-3 queued
 DES-1 queued
 DES-2 awaiting-decision
-STY-1 awaiting-decision" "$(statuses)"
+COM-1 awaiting-decision" "$(statuses)"
   assert_eq '| DES-1 | Two copies of the retry limit | Suggestion | auto: B | queued | `d.sh` | — |' \
     "$(row DES-1)"
   assert_eq '<a id="des-1"></a>
@@ -173,7 +173,7 @@ Done: 0 fixed, 0 skipped." "$(printf '%s\n' "$stdout" | grep -E '^[A-Z][A-Za-z ]
   assert_eq LOG-3 "$(part Approvals:)"
   assert_eq DES-1 "$(part Choices:)"
   assert_eq "SEC-1 SEC-2 LOG-2" "$(part 'Not Fixed:')"
-  assert_eq "DES-2 STY-1" "$(part Discuss:)"
+  assert_eq "DES-2 COM-1" "$(part Discuss:)"
   assert_eq LOG-1 "$(part Queued:)"
   assert_contains "$stdout" $'\nNot Fixed:\n| SEC-1 | README turns off certificate checks | Blocking | — | rejected | — | — |\n'
 }
@@ -424,12 +424,12 @@ test_summary_lists_needs_you_with_severity() {
   fix_default --auto
   run triage summary "$D"
   assert_status 0
-  assert_eq "Verdicts: 0 open, 5 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear
+  assert_eq "Verdicts: 0 open, 5 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear, 0 unchecked
 Statuses: 4 queued, 2 awaiting-decision, 1 rejected, 1 unclear
 Needs you:
-SEC-2 | Major | unclear | Token in logs
 DES-2 | Suggestion | awaiting-decision | Config read in two places
-STY-1 | Style | awaiting-decision | Long function" "$stdout"
+COM-1 | Style | awaiting-decision | Long function
+SEC-2 | Major | unclear | Token in logs" "$stdout"
 }
 
 test_skill_names_the_strings_fix_prints() {

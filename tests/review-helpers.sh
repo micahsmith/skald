@@ -55,7 +55,7 @@ write_fix_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" "[SEC-2]|Token in logs|Major" \
     "[LOG-1]|Logger drops levels|Major" "[LOG-2]|Log grows without bound|Major" \
     "[LOG-3]|Rotation loses lines|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
-    "[DES-2]|Config read in two places|Suggestion" "[STY-1]|Long function|Style"
+    "[DES-2]|Config read in two places|Suggestion" "[COM-1]|Long function|Style"
 }
 
 # Writes the validator return of ID $1 with verdict $2. Each further argument is one more line.
@@ -96,7 +96,7 @@ validate_fix_report() {
   confirmed DES-1 choice medium no d.sh 'OPTIONS:' '  A. a' '  B. b' 'RECOMMEND: B — r'
   verdict DES-2 confirmed-alt 'JUDGMENT: design' 'RISK: low' 'FOOTPRINT: e.sh' 'DEVIATES: no' \
     'FIX: use z'
-  confirmed STY-1 mechanical low 'yes — spec §2 Goals' f.sh
+  confirmed COM-1 mechanical low 'yes — spec §2 Goals' f.sh
   local id
   for id in "$@"; do rm "$D/returns/$id.txt"; done
   run triage ingest "$D"
