@@ -3,8 +3,7 @@
 TRIAGE="skills/validate-review/scripts/triage.py"
 . "$REPO/tests/review-helpers.sh"
 VALIDATOR="$REPO/skills/validate-review/VALIDATOR.md"
-TABLE='| ID | Title | Severity | Verdict | Judgment | Risk | Deviates | Footprint |
-| --- | --- | --- | --- | --- | --- | --- | --- |'
+TABLE=$VALIDATION_TABLE
 
 write_default_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" \
