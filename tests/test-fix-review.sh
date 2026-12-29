@@ -134,6 +134,15 @@ STY-1 awaiting-decision" "$(statuses)"
   assert_eq "—" "$(cell LOG-3 4)"
 }
 
+test_leave_choices_keeps_a_choice_for_the_user() {
+  fix_default --auto --leave-choices
+  assert_eq '| DES-1 | Two copies of the retry limit | Suggestion | — | awaiting-decision | `d.sh` | — |' \
+    "$(row DES-1)"
+  assert_eq "LOG-1 queued
+LOG-2 queued
+LOG-3 queued" "$(statuses | grep ' queued$')"
+}
+
 test_dash_deviation_reads_as_no() {
   NO_SPEC=1 validated_fix_report
   assert_contains "$(grep '^| LOG-3 |' "$D/validation.md")" "| high | — |"

@@ -9,11 +9,12 @@ Commands:
                              that has none. Create <dir>/returns, and record each return file in
                              it. Print RETURNS=<path>, SPEC=<path>, and PLAN=<path>, then each
                              open row, then Open: <n>. SPEC and PLAN are absolute paths, or none.
-  fix      <dir> [--auto] [--min-sev <severity>]
+  fix      <dir> [--auto] [--leave-choices] [--min-sev <severity>]
                              Check that every report issue has a verdict in validation.md, and
                              that HEAD contains the Target commit. Create fixes.md, or add a row to
                              it for each validated issue that has none, with its first status.
-                             --auto queues more rows. --min-sev adds rows only for the issues whose
+                             --auto queues more rows. With --leave-choices, --auto leaves each
+                             choice awaiting-decision. --min-sev adds rows only for the issues whose
                              severity ranks at or above <severity>. The ranks are Blocking, Major,
                              Suggestion, then Style, and any other severity ranks as Major. A later
                              fix without --min-sev adds the rows left out. Create <dir>/returns,
@@ -775,13 +776,14 @@ class Fixes(Table):
     def entry(self, row):
         return self.entries.setdefault(row.anchor(), [row.heading()])
 
-    def extend(self, validation, auto, floor):
+    def extend(self, validation, auto, leave_choices, floor):
         for vrow in validation.rows:
             ids = split_ids(vrow.cells["id"])
             if (vrow.cells["verdict"] == "open" or any(id_ in self.row_of for id_ in ids)
                     or below_floor(vrow.cells["severity"], floor)):
                 continue
-            letter = recommended_letter(validation.value(ids[0], "Recommend"))
+            letter = "" if leave_choices else recommended_letter(
+                validation.value(ids[0], "Recommend"))
             status, letter = first_status(vrow, auto, letter)
             cells = vrow.cells
             row = self.add_row(len(self.rows) + 2, [
@@ -1105,14 +1107,18 @@ def run_validate(folder, args):
 
 
 def fix_options(args):
-    """Returns the --auto flag and the --min-sev floor, or None, from the arguments of fix."""
+    """Returns the --auto flag, the --leave-choices flag, and the --min-sev floor, or None, from the
+    arguments of fix."""
     auto = False
+    leave_choices = False
     floor = None
     rest = list(args)
     while rest:
         arg = rest.pop(0)
         if arg == "--auto" and not auto:
             auto = True
+        elif arg == "--leave-choices" and not leave_choices:
+            leave_choices = True
         elif arg == "--min-sev" and floor is None:
             names = ", ".join(SEVERITIES[:-1]) + f", or {SEVERITIES[-1]}"
             if not rest:
@@ -1123,11 +1129,11 @@ def fix_options(args):
                     "spelled exactly.", 2)
         else:
             usage()
-    return auto, floor
+    return auto, leave_choices, floor
 
 
 def run_fix(folder, args):
-    auto, floor = fix_options(args)
+    auto, leave_choices, floor = fix_options(args)
     report = Report(folder)
     validation = Validation(folder)
     if validation.raw is None:
@@ -1142,7 +1148,7 @@ def run_fix(folder, args):
             "Run validate-review on this review directory, then run fix again.")
     check_ancestry(report.target())
     fixes = Fixes(folder)
-    fixes.extend(validation, auto, floor)
+    fixes.extend(validation, auto, leave_choices, floor)
     returns = make_returns(folder)
     fixes.save()
     print(f"RETURNS={returns}")

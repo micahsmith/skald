@@ -59,21 +59,21 @@ make_plugin() {
   done
 }
 
-test_probe_passes_when_the_review_skills_accept_min_sev() {
+test_probe_passes_when_the_review_skills_accept_the_newest_options() {
   setup_scripts
-  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [--min-sev <severity>] [review-dir]"
+  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]"
   FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 0
 }
 
-test_probe_fails_when_fix_review_lacks_min_sev() {
+test_probe_fails_when_fix_review_lacks_leave_choices() {
   setup_scripts
-  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [review-dir]"
+  make_plugin "[target] [--min-sev SEVERITY]" "[--auto] [--min-sev <severity>] [review-dir]"
   FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 1
   assert_reason_lines
   assert_contains "$stdout" fix-review
-  assert_contains "$stdout" --min-sev
+  assert_contains "$stdout" --leave-choices
 }
 
 # Writes a bare skill $2 with the argument hint $3 under the skills folder of $1.
@@ -82,21 +82,21 @@ make_bare_skill() {
   printf -- '---\nname: %s\nargument-hint: "%s"\n---\n' "$2" "$3" > "$1/skills/$2/SKILL.md"
 }
 
-test_probe_passes_when_a_bare_skill_accepts_min_sev() {
+test_probe_passes_when_a_bare_skill_accepts_leave_choices() {
   setup_scripts
-  make_bare_skill "$HOME/.claude" fix-review "[--auto] [--min-sev <severity>] [review-dir]"
+  make_bare_skill "$HOME/.claude" fix-review "[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]"
   FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 0
 }
 
-test_probe_fails_when_a_bare_skill_lacks_min_sev() {
+test_probe_fails_when_a_bare_skill_lacks_leave_choices() {
   setup_scripts
-  make_bare_skill "$HOME/.claude" fix-review "[--auto] [review-dir]"
+  make_bare_skill "$HOME/.claude" fix-review "[--auto] [--min-sev <severity>] [review-dir]"
   FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 1
   assert_reason_lines
   assert_contains "$stdout" fix-review
-  assert_contains "$stdout" --min-sev
+  assert_contains "$stdout" --leave-choices
 }
 
 test_probe_fails_when_a_bare_worktree_skill_lacks_min_sev() {

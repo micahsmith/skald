@@ -1166,7 +1166,7 @@ test_fix_sequence_prompts_and_commits() {
     "$(prompt_of feature-x-r1-review)"
   assert_same_commit "$TARGET" "$(base_of feature-x-r2-review)"
   assert_contains "$(prompt_of feature-x-r1-fix)" '--auto --min-sev Major'
-  assert_eq "/code-skillset:fix-review --auto $W/reviews/01-feature-x-r1" \
+  assert_eq "/code-skillset:fix-review --auto --leave-choices $W/reviews/01-feature-x-r1" \
     "$(prompt_of feature-x-r1-polish)"
   assert_ends_with "$(prompt_of feature-x-check-review)" \
     '--label feature-x-check --min-sev Major --no-fetch'

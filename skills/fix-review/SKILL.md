@@ -1,7 +1,7 @@
 ---
 name: fix-review
 description: Applies the validated fixes of a `deep-review` review directory, and records each fix in the directory's `fixes.md`.
-argument-hint: "[--auto] [--min-sev <severity>] [review-dir]"
+argument-hint: "[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]"
 disable-model-invocation: true
 ---
 
@@ -33,6 +33,7 @@ Interactive mode is the default. The argument `--auto` selects automatic mode:
 - You MUST NOT ask the user anything. Skip step 4.
 - The review directory argument is REQUIRED. If it is missing, report the error and stop before you
   run any command, so that no file changes.
+- The argument `--leave-choices` keeps each choice `awaiting-decision`.
 
 The argument `--min-sev <severity>` sets a floor in interactive mode and in automatic mode alike.
 `<severity>` is `Blocking`, `Major`, `Suggestion`, or `Style`. Both modes pass the floor to every
@@ -68,11 +69,11 @@ interactive mode, if the argument is missing, find the directory by search.
 <!-- end shared -->
 
 Run the script first. The options MUST follow the review directory, because the script reads its
-first argument as the directory. Add `--auto` in automatic mode, and `--min-sev <severity>` when the
-arguments hold a floor:
+first argument as the directory. Add `--auto` in automatic mode, and `--leave-choices` and
+`--min-sev <severity>` when the arguments hold them:
 
 ```sh
-python3 scripts/triage.py fix <review-dir> [--auto] [--min-sev <severity>]
+python3 scripts/triage.py fix <review-dir> [--auto] [--leave-choices] [--min-sev <severity>]
 ```
 
 `fix` checks that every issue has a verdict and that `HEAD` contains the commit under review. It

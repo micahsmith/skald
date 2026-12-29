@@ -2036,7 +2036,7 @@ test_loop_prompts_carry_the_floors() {
   drive_to done
   r1=$WD/$R1_DIR
   assert_eq "/code-skillset:fix-review --auto --min-sev Major $r1" "$(prompt_of final-r1-fix)"
-  assert_eq "/code-skillset:fix-review --auto $r1" "$(prompt_of final-r1-polish)"
+  assert_eq "/code-skillset:fix-review --auto --leave-choices $r1" "$(prompt_of final-r1-polish)"
   for label in final-r1 final-r2; do
     prompt=$(prompt_of "$label-review")
     assert_contains "$prompt" "--label $label "
@@ -2051,7 +2051,7 @@ test_loop_prompts_carry_the_floors() {
   # added: extends plan-2026-12-15.md T19, with round 2's fix and polish prompts.
   r2=$WD/reviews/04-final-r2
   assert_eq "/code-skillset:fix-review --auto --min-sev Major $r2" "$(prompt_of final-r2-fix)"
-  assert_eq "/code-skillset:fix-review --auto $r2" "$(prompt_of final-r2-polish)"
+  assert_eq "/code-skillset:fix-review --auto --leave-choices $r2" "$(prompt_of final-r2-polish)"
 }
 
 # plan-2026-12-15.md T20
@@ -2083,6 +2083,18 @@ test_polish_commit_alone_starts_the_final_suite_and_the_check() {
   before=$(commit_before final-r1-review)
   [ -n "$before" ] || fail "no row before final-r1-review records a commit: $(rows)"
   assert_same_commit "$before" "$(base_of final-check-review)"
+}
+
+test_choice_left_by_the_polish_pass_reaches_the_batch() {
+  new_run
+  REVIEW_final_r1=round-choice
+  drive_to done
+  assert_row 'final-r1-polish-gate ok'
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" "[$R1_DIR/status.md]($R1_DIR/status.md)
+
+- DES-2 | Suggestion | awaiting-decision | Counts kept in a list"
 }
 
 # Drives a run whose round 1 leaves a confirmed Suggestion without a row to final-r1-polish-commit.
