@@ -510,8 +510,8 @@ def checkpoint(run, label, base, floor=None):
 
 def polish(run, label):
     """Yields the polish pass of the round of label when the round's gate counted a validated issue,
-    which is a confirmed issue without a fixes.md row. Returns the rows of its commits that made a
-    commit."""
+    which is a confirmed issue without a fixes.md row. The pass leaves each choice to the user,
+    because no review round follows it. Returns the rows of its commits that made a commit."""
     # The polish child adds a fixes.md row for each validated issue, so a recount during record's
     # replay would return 0 and drop this pass.
     if run.newest_ok(label + "-gate").value("VALIDATED") in ("", "0"):
@@ -520,10 +520,11 @@ def polish(run, label):
     folder = review_folder(run, label)
     return (yield from fix_pass(run, label, folder, prefix=prefix, child_ident=prefix,
                                 commit_ident=prefix + "-commit",
-                                message=label + ": polish fixes"))
+                                message=label + ": polish fixes", leave_choices=True))
 
 
-def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None):
+def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, floor=None,
+             leave_choices=False):
     """Yields the fix child of the review directory folder of label, its review tests, its commit,
     and its gate, then the user commit after a stop of the gate. The IDs of the tests, gate, and
     user commit steps start with prefix. The fix child adds no fixes.md row for an issue below
@@ -531,11 +532,13 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
     require none. With a floor, the check catches a fix child that never ran only when folder has
     no fixes.md before the child, because the Statuses: line of triage.py summary appears only once
     fixes.md exists. With no floor, the fix child also fails its check while that line counts a
-    validated issue. A passing gate records the
-    validated issues of the directory in a VALIDATED line and whether fixes.md has a fixed Major
-    row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that made a
-    commit, in order."""
+    validated issue. With leave_choices, the fix child leaves each choice awaiting-decision instead
+    of taking the recommended option. A passing gate records the validated issues of the directory
+    in a VALIDATED line and whether fixes.md has a fixed Major row in a FIXED_MAJOR line. Returns
+    the rows of the commit and the user commit that made a commit, in order."""
     option = f" --min-sev {floor}" if floor else ""
+    if leave_choices:
+        option += " --leave-choices"
     prompt = f"/{run.skill_names.fix} --auto{option} {folder}"
     accept = fixes_finished if floor else fixes_complete
     yield child_step(run, child_ident, prompt,
