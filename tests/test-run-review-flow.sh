@@ -1508,6 +1508,20 @@ test_each_review_prompt_holds_its_focus() {
   assert_no_focus feature-x-r1-review
 }
 
+test_batch_leaves_out_an_issue_the_user_skipped() {
+  new_repo
+  REVIEW_feature_x_r1=below-major
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-check-review
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$REVIEWS/01-feature-x-r1" STY-1 \
+    status=skipped 'reason=the user will not change it'
+  assert_status 0
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq DES-1 "$(section 'Issues That Need You' | issue_ids)"
+}
+
 # plan-2026-12-29.md T19: the implement-flow half is in tests/test-implement-flow.sh.
 test_undecided_issue_below_major_does_not_stop_the_loop() {
   new_repo

@@ -12,5 +12,10 @@ test_non_style_finding_does_not_join_a_style_issue() {
 
 test_behavior_finding_joins_only_a_behavior_issue() {
   assert_contains "$(dedup_step)" \
-    'A finding that claims wrong behavior MUST match only an issue that holds a `SEC`, `LOG`, `COM`, or `EXT` ID.'
+    'A finding that claims wrong behavior or a security or privacy risk MUST match only an issue that holds a `SEC`, `LOG`, `COM`, or `EXT` ID.'
+}
+
+test_design_finding_does_not_join_a_performance_or_style_issue() {
+  assert_contains "$(dedup_step)" \
+    'A design finding MUST NOT match an issue whose IDs are all `PERF` or `STY`.'
 }

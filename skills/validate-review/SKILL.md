@@ -28,7 +28,7 @@ the script assigns. [VALIDATOR.md](VALIDATOR.md) holds the full criteria.
 | Verdict | `open` | No validator has assessed the issue yet. |
 | Verdict | `confirmed` | The issue is real and the proposed solution is sound. |
 | Verdict | `confirmed-alt` | The issue is real, but another fix is better than the proposed solution. |
-| Verdict | `rejected` | The validator disproved the issue, or judged that it is not worth fixing. |
+| Verdict | `rejected` | The validator disproved the issue, or found a reason not to fix it. |
 | Verdict | `unclear` | The validator could neither confirm nor disprove the issue. |
 | Verdict | `unchecked` | Only the style focus raised the issue, so no validator runs. Its fixer checks the claim. |
 | Judgment | `mechanical` | One fix is plainly correct. |
@@ -96,7 +96,7 @@ Validate the `open` rows with a rolling pool:
 | Policy | Validators | `<name>` of the return |
 | --- | --- | --- |
 | `behavior`, `design` | One per row | The first ID of the row, such as `LOG-2` |
-| `performance` | One for all rows together | The first ID of each row, joined with `+`, such as `PERF-1+PERF-3` |
+| `performance` | One for each group of up to 10 rows, in the printed order | The first ID of each row, joined with `+`, such as `PERF-1+PERF-3` |
 
 Start validators until the cap in the Rules is reached. When a validator returns, record its return,
 then start the next validator:

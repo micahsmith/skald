@@ -10,6 +10,8 @@
 #     STY-5  The same as STY-4, but a fixer declined it, and the user then chose to split the
 #            function.
 #   Prints REPOSITORY=<path>, REVIEW=<path>, SUITE=<command>, and SUBSET=<command>.
+#   No automated test runs this script. It sets up a manual agent run of fix-review with the
+#   plugin built by `cargo xtask build`.
 set -euo pipefail
 
 triage=$(cd "$(dirname "$0")/../../../skills/validate-review/scripts" && pwd -P)/triage.py

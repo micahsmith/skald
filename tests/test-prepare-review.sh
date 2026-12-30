@@ -545,11 +545,12 @@ test_focus_with_an_empty_element_or_a_comma_creates_no_review_dir() {
 }
 
 # Compares the prefixes in the Issue Format section of deep-review's SKILL.md with their copies in
-# the argument hint, the prep script, triage.py, and flow.py. triage.py gives an unknown prefix the
+# the argument hint, the prep script, triage.py, flow.py, and merge-review's SKILL.md. triage.py gives an unknown prefix the
 # policy behavior, so a stale key would fail silently. FOCUS in flow.py MUST name every prefix that
 # triage.py does not map to style or performance.
 test_prefix_copies_agree() {
   local skill_md=$REPO/skills/deep-review/SKILL.md prefixes hint keys prefix focus focused
+  local behavior matched
   prefixes=$(awk '/^## / { on = $0 == "## Issue Format" } on' "$skill_md" |
     sed -n 's/^- `\([A-Z]*\)` for .*/\1/p' | sort)
   [ -n "$prefixes" ] || fail "the Issue Format section of deep-review's SKILL.md lists no prefix"
@@ -581,6 +582,12 @@ print("\n".join(p for p in sys.argv[2:]
 PY
   )
   assert_eq "$focused" "$focus"
+  # EXT is the prefix of merge-review's own issues, so the Issue Format section leaves it out.
+  behavior=$( (grep -v -x -F -e "$keys" <<< "$prefixes"; echo EXT) | sort)
+  matched=$(tr '\n' ' ' < "$REPO/skills/merge-review/SKILL.md" | tr -s ' ' |
+    sed -n 's/.*MUST match only an issue that holds a \([^.]*\) ID\..*/\1/p' |
+    tr -c 'A-Z' '\n' | sed '/^$/d' | sort)
+  assert_eq "$behavior" "$matched"
   setup_repo
   for prefix in $prefixes; do
     run prep --work-dir "$W" --focus "$prefix"

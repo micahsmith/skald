@@ -22,8 +22,8 @@ set -euo pipefail
 #   --base     Base directory when there is no work directory.
 #   --min-sev  Floor of the review: Blocking, Major, Suggestion, or Style. The
 #              report header names it.
-#   --focus    Focuses to review: one or more of SEC, PERF, LOG, COM, DES, and
-#              STY, joined by +, each at most once. The report header names them.
+#   --focus    Focuses to review: ID prefixes joined by +, each at most once. The
+#              report header names them.
 #
 # The review directory is <base>/reviews/<NN>-<label>, or <base>/<NN>-<label>
 # when the base is named reviews. The base is the work directory, else --base.
@@ -105,17 +105,16 @@ fi
 FOCUS_NAMES=""
 if [ "$FOCUS_GIVEN" -eq 1 ]; then
   # The Issue Format section and the argument hint of skills/deep-review/SKILL.md name these
-  # prefixes, and POLICY_OF_PREFIX in skills/validate-review/scripts/triage.py names some of them,
-  # so the copies MUST change together.
+  # prefixes. POLICY_OF_PREFIX in skills/validate-review/scripts/triage.py and the matching rules
+  # of skills/merge-review/SKILL.md name some of them. The copies MUST change together.
+  PREFIXES='SEC|PERF|LOG|COM|DES|STY'
   rest="$FOCUS+"
   while [ -n "$rest" ]; do
     prefix="${rest%%+*}"
     rest="${rest#*+}"
-    case "$prefix" in
-      SEC|PERF|LOG|COM|DES|STY) ;;
-      *) die "--focus '$FOCUS' holds '$prefix', which is not a focus prefix" \
-           "Pass one or more of SEC, PERF, LOG, COM, DES, and STY, joined by +" ;;
-    esac
+    [[ "$prefix" =~ ^($PREFIXES)$ ]] ||
+      die "--focus '$FOCUS' holds '$prefix', which is not a focus prefix" \
+        "Pass one or more of ${PREFIXES//|/, }, joined by +"
     case ", $FOCUS_NAMES," in
       *", $prefix,"*) die "--focus '$FOCUS' repeats the prefix '$prefix'" "Pass each prefix once" ;;
     esac

@@ -10,6 +10,8 @@
 #     PERF-2  A function reads the same file twice. The fix deletes the second read.
 #     PERF-3  A pattern is compiled once at startup. The fix adds a ten-line cache.
 #   Prints REPOSITORY=<path>, REVIEW=<path>, SUITE=<command>, and SUBSET=<command>.
+#   No automated test runs this script. It sets up a manual agent run of validate-review with the
+#   plugin built by `cargo xtask build`.
 set -euo pipefail
 
 triage=$(cd "$(dirname "$0")/../../../skills/validate-review/scripts" && pwd -P)/triage.py

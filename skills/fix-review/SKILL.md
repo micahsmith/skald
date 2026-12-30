@@ -53,7 +53,7 @@ Each row of `fixes.md` has one status:
 | `blocked` | No fixer could finish the issue. |
 | `declined` | The fixer of an `unchecked` issue found a reason not to fix it, and changed nothing. |
 | `skipped` | The user chose to leave the issue unfixed. |
-| `rejected` | The validator disproved the issue, or judged that it is not worth fixing. No fix is planned. |
+| `rejected` | The validator disproved the issue, or found a reason not to fix it. No fix is planned. |
 | `unclear` | The validator could neither confirm nor disprove the issue. No fix is planned. |
 
 An issue is `unchecked` when `validation.md` shows that verdict. No validator judged the issue, so
@@ -108,10 +108,11 @@ the harness can choose one. It reports:
 ### 3. Fix
 
 Start the first fixers now, and keep the pool running through step 4. Run
-`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus the fixers still
-running. `start` joins grouped `queued` rows into units. It also joins `unchecked` `queued` rows that
-have no decision and the same files. It starts at most `<free>` units that share no file with a
-running unit, sets their rows to `in-progress`, and prints each started unit.
+`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus
+the fixers still running. `start` joins grouped `queued` rows into units. It also joins `unchecked`
+`queued` rows that have no decision and the same files, up to 10 rows per unit. It starts at most
+`<free>` units that share no file with a running unit, sets their rows to `in-progress`, and prints
+each started unit.
 
 Start one fixer per printed unit, on the model in its `model:` line. `mid-size` means a mid-size
 model (such as Sonnet) when the harness can choose one. `session default` means your own model.

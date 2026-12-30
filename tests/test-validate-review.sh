@@ -473,6 +473,27 @@ test_comma_separated_line_numbers_are_not_paths() {
   assert_contains "$(row SEC-2)" '| — | `b.sh`, `c.sh` |'
 }
 
+test_tab_or_no_break_space_after_a_line_number_is_not_part_of_the_path() {
+  ingest_footprints $'a.sh:5\t, b.sh:7\xc2\xa0, c.sh' 'd.sh'
+  assert_status 0
+  assert_contains "$(row SEC-1)" '| — | `a.sh`, `b.sh`, `c.sh` |'
+}
+
+test_ingest_handles_long_line_number_run_quickly() {
+  local limit numbers spaces
+  limit=$(command -v timeout || command -v gtimeout) || {
+    echo "skipped: needs timeout or gtimeout" >&2
+    return 0
+  }
+  validated_default
+  numbers=$(printf ':1%.0s' {1..2400})
+  spaces=$(printf '%2400s' '')
+  printf 'ID: SEC-1\nVERDICT: confirmed\nJUDGMENT: mechanical\nRISK: low\nFOOTPRINT: a.sh%s%sx\nREASON: r\n' \
+    "$numbers" "$spaces" > "$D/returns/SEC-1.txt"
+  run "$limit" 5 python3 "$REPO/$TRIAGE" ingest "$D" SEC-1
+  assert_status 3
+}
+
 test_absolute_footprint_path_is_rejected() {
   ingest_footprints '/repo/src/a.js' 'b.js'
   assert_status 3
@@ -627,6 +648,13 @@ test_rejected_row_limits_each_extra_reason_to_its_policy() {
   assert_contains "$row" 'For `performance`, also when the issue is not worth fixing.'
 }
 
+# A design doubt keeps its verdict, so the shared rule about doubt must leave design out.
+test_unclear_on_mere_doubt_leaves_out_design() {
+  local doubt
+  doubt=$(sentences "$VALIDATOR" | grep -F 'merely doubt')
+  assert_contains "$doubt" 'For `behavior` and `performance`,'
+}
+
 test_template_verdict_judgment_and_risk_values_are_ingested() {
   local verdicts judgments risks deviations v j r
   verdicts="$(template_values "$VALIDATOR" VERDICT)"
@@ -754,13 +782,21 @@ test_unchecked_footprint_holds_the_files_of_the_location() {
 `c.sh:5, 7`' \
     '[STY-3]|Three|Style|
 - `d.sh:1` (147 cols), `:9`' \
-    '[STY-4]|Four|Style|the whole branch'
+    '[STY-4]|Four|Style|the whole branch' \
+    '[STY-5]|Five|Style|`a.sh:5, b.sh:6`' \
+    '[STY-6]|Six|Style|a.sh:5' \
+    '[STY-7]|Seven|Style|[a.sh:5](a.sh#L5)' \
+    '[STY-8]|Eight|Style|`a.sh:5 and b.sh:6`'
   run triage validate "$D"
   assert_status 0
   assert_eq '`a.sh`, `b.sh`' "$(footprint_of STY-1)"
   assert_eq '`lib/g.sh`, `c.sh`' "$(footprint_of STY-2)"
   assert_eq '`d.sh`' "$(footprint_of STY-3)"
   assert_eq '—' "$(footprint_of STY-4)"
+  assert_eq '`a.sh`, `b.sh`' "$(footprint_of STY-5)"
+  assert_eq '`a.sh`' "$(footprint_of STY-6)"
+  assert_eq '`a.sh`' "$(footprint_of STY-7)"
+  assert_eq '`a.sh`, `b.sh`' "$(footprint_of STY-8)"
 }
 
 # added: extends plan-2026-12-29.md T4
@@ -800,6 +836,41 @@ test_unchecked_footprint_holds_only_tracked_files_after_links() {
   run triage validate "$D"
   assert_status 0
   assert_eq '`a.sh`' "$(footprint_of STY-1)"
+}
+
+# GIT_TRACE records the arguments of each git command.
+test_unchecked_footprint_asks_git_only_for_the_named_files() {
+  review_with_issues '[STY-1]|One|Style|`a.sh:1`, `lib:1`, `missing.sh:2`' \
+    '[STY-2]|Two|Style|`x[1].sh:1`, `a.sh:9`'
+  mkdir lib
+  echo g > lib/g.sh
+  echo x > 'x[1].sh'
+  git add lib 'x[1].sh'
+  git commit -q -m more
+  D=$PWD/$D
+  cd lib
+  run env GIT_TRACE="$SANDBOX/trace" python3 "$REPO/$TRIAGE" validate "$D"
+  assert_status 0
+  assert_eq '`a.sh`' "$(footprint_of STY-1)"
+  assert_eq '`x[1].sh`, `a.sh`' "$(footprint_of STY-2)"
+  local calls
+  calls=$(grep -F 'git ls-files' "$SANDBOX/trace")
+  assert_eq 1 "$(printf '%s\n' "$calls" | wc -l | tr -d ' ')"
+  assert_contains "$calls" 'a.sh'
+  case $calls in
+    *:/* | *lib* | *missing.sh*) fail "git ls-files was asked for more than the named files: $calls" ;;
+  esac
+}
+
+# A git ls-files call without a path lists every tracked file.
+test_unchecked_footprint_skips_git_ls_files_when_no_file_is_named() {
+  review_with_issues '[STY-1]|One|Style|`missing.sh:2`' '[STY-2]|Two|Style|the whole branch'
+  run env GIT_TRACE="$SANDBOX/trace" python3 "$REPO/$TRIAGE" validate "$D"
+  assert_status 0
+  assert_eq '—' "$(footprint_of STY-1)"
+  case $(cat "$SANDBOX/trace") in
+    *'git ls-files'*) fail "validate ran git ls-files" ;;
+  esac
 }
 
 # plan-2026-12-29.md T5
@@ -876,8 +947,8 @@ test_skills_state_the_policy_source_and_the_new_terms() {
       fail "no MUST NOT sentence of $file rules out reading source code"
     [ -n "$(rejected_definitions "$file")" ] || fail "no table row of $file defines rejected"
   done
-  # added: extends plan-2026-12-29.md T28 to the files of every skill, as AC-28 asks.
-  defined=$(rejected_definitions "$REPO"/skills/*/*.md | grep -v 'not worth fixing' || true)
+  # added: extends plan-2026-12-29.md T28 to the files of every skill.
+  defined=$(rejected_definitions "$REPO"/skills/*/*.md | grep -v -e 'not worth fixing' -e 'a reason not to fix' || true)
   assert_eq '' "$defined"
   assert_contains "$(cat "$fixer")" 'verdict: unchecked'
   blocks "$fixer" | grep -q -F 'change something that the spec or the plan states' ||

@@ -309,6 +309,25 @@ test_stale_row_with_dirty_footprint_gets_partial_note() {
     note: Partial fix may exist."
 }
 
+# Commits link.sh, a symlink to a.sh.
+commit_link() {
+  ln -s a.sh link.sh
+  git add link.sh
+  git commit -q -m link
+}
+
+test_stale_row_edited_through_a_link_gets_partial_note() {
+  write_issues SEC-1
+  commit_link
+  validate_issue SEC-1 link.sh
+  ingest_validations
+  start_free 4
+  echo 'echo partial' >> link.sh
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
+}
+
 test_fix_records_a_leftover_return_before_resetting_stale_rows() {
   fix_default
   run triage start "$D" 4
@@ -1044,6 +1063,20 @@ test_start_skips_a_unit_that_overlaps_a_unit_chosen_in_the_same_call() {
   assert_contains "$stdout" "Queued: 1"
 }
 
+test_start_never_runs_a_link_and_its_target_together() {
+  write_issues SEC-1 SEC-2 SEC-3
+  commit_link
+  validate_issue SEC-1 link.sh
+  validate_issue SEC-2 a.sh
+  validate_issue SEC-3 b.sh
+  ingest_validations
+  start_free 4
+  assert_starts SEC-1 SEC-3
+  assert_not_started SEC-2
+  start_free 4
+  assert_not_started SEC-2
+}
+
 test_start_stops_at_the_free_count() {
   write_queued_issues SEC-1 SEC-2 SEC-3
   start_free 2
@@ -1327,19 +1360,15 @@ test_a_declined_repair_keeps_its_status_when_the_failure_remains() {
   assert_contains "$(step_5)" 'A row that its repair fixer left `declined` MUST keep that status'
 }
 
-# Writes the declined fixer return of ID $1, with NOTE $2.
+# Writes the declined fixer return of ID $1, with NOTE $2. $3 and $4 replace its STATUS and FILES.
 declined_return() {
-  printf 'ID: %s\nSTATUS: declined\nFILES: none\nTESTS: none — not run (nothing changed)\nNEEDS: none\nNOTE: %s\n' \
-    "$1" "$2" > "$D/returns/$1.txt"
+  printf 'ID: %s\nSTATUS: %s\nFILES: %s\nTESTS: none — not run (nothing changed)\nNEEDS: none\nNOTE: %s\n' \
+    "$1" "${3:-declined}" "${4:-none}" "$2" > "$D/returns/$1.txt"
 }
 
 # Builds a review whose only issue is STY-1, and starts its fixer.
 started_style_issue() {
-  review_with_issues "[STY-1]|Long function|Style"
-  run triage validate "$D"
-  assert_status 0
-  run triage fix "$D"
-  assert_status 0
+  queued_style_issues "[STY-1]|Long function|Style"
   run triage start "$D" 1
   assert_status 0
 }
@@ -1377,6 +1406,22 @@ test_start_keeps_unchecked_rows_with_different_or_no_files_apart() {
   assert_not_started STY-4
 }
 
+test_start_joins_at_most_ten_unchecked_rows_with_the_same_files() {
+  local n issues=()
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do issues+=("[STY-$n]|Title|Style|\`a.sh:$n\`"); done
+  queued_style_issues "${issues[@]}"
+  start_free 4
+  assert_starts STY-1+STY-2+STY-3+STY-4+STY-5+STY-6+STY-7+STY-8+STY-9+STY-10
+  assert_contains "$stdout" "Queued: 2"
+  local id
+  for id in 1 2 3 4 5 6 7 8 9 10; do
+    run triage set "$D" "STY-$id" status=skipped reason=no
+    assert_status 0
+  done
+  start_free 4
+  assert_starts STY-11+STY-12
+}
+
 # plan-2026-12-29.md T7
 test_unchecked_issue_is_queued_in_every_mode_and_a_floor_holds_it_back() {
   local options
@@ -1410,8 +1455,8 @@ test_declined_return_is_recorded_with_its_reason() {
   assert_contains "$stdout" 'Needs you: none'
 }
 
-# plan-2026-12-29.md T9
-test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
+# Builds a review with the unchecked STY-1 and the confirmed LOG-1, and starts both fixers.
+started_style_and_confirmed_issues() {
   review_with_issues "[STY-1]|One|Style" "[LOG-1]|Two|Major"
   run triage validate "$D"
   assert_status 0
@@ -1422,6 +1467,11 @@ test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
   assert_status 0
   run triage start "$D" 2
   assert_status 0
+}
+
+# plan-2026-12-29.md T9
+test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
+  started_style_and_confirmed_issues
   assert_eq in-progress "$(status_of STY-1)"
   assert_eq in-progress "$(status_of LOG-1)"
 
@@ -1445,27 +1495,14 @@ test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
 }
 
 test_refused_status_names_only_the_statuses_the_row_allows() {
-  review_with_issues "[STY-1]|One|Style" "[LOG-1]|Two|Major"
-  run triage validate "$D"
-  assert_status 0
-  confirmed LOG-1 mechanical low no b.sh
-  run triage ingest "$D"
-  assert_status 0
-  run triage fix "$D"
-  assert_status 0
-  run triage start "$D" 2
-  assert_status 0
+  started_style_and_confirmed_issues
 
-  declined_return STY-1 'The project guide asks for this form.'
-  sed 's/^STATUS: declined$/STATUS: done/' "$D/returns/STY-1.txt" > "$D/return.tmp"
-  mv "$D/return.tmp" "$D/returns/STY-1.txt"
+  declined_return STY-1 'The project guide asks for this form.' done
   run triage ingest "$D" STY-1
   assert_status 3
   assert_contains "$stdout$stderr" 'STY-1: STATUS must be fixed, blocked, or declined.'
 
-  declined_return LOG-1 'The project guide asks for this form.'
-  sed 's/^STATUS: declined$/STATUS: done/' "$D/returns/LOG-1.txt" > "$D/return.tmp"
-  mv "$D/return.tmp" "$D/returns/LOG-1.txt"
+  declined_return LOG-1 'The project guide asks for this form.' done
   run triage ingest "$D" LOG-1
   assert_status 3
   assert_contains "$stdout$stderr" 'LOG-1: STATUS must be fixed or blocked.'
@@ -1473,9 +1510,7 @@ test_refused_status_names_only_the_statuses_the_row_allows() {
 
 test_declined_is_refused_when_files_names_a_path() {
   started_style_issue
-  declined_return STY-1 'The project guide asks for this form.'
-  sed 's/^FILES: none$/FILES: a.sh, b.sh/' "$D/returns/STY-1.txt" > "$D/return.tmp"
-  mv "$D/return.tmp" "$D/returns/STY-1.txt"
+  declined_return STY-1 'The project guide asks for this form.' declined 'a.sh, b.sh'
   run triage ingest "$D"
   assert_status 3
   assert_contains "$stdout$stderr" '`a.sh`, `b.sh`'

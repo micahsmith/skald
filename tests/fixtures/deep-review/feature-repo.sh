@@ -5,6 +5,8 @@
 #   export_pages of paging/export.py leaves out the last page, and paging/export.py copies the
 #   constant PAGE_SIZE of paging/pages.py. main is checked out. The repository has no remote.
 #   Prints REPOSITORY=<path>, then REVIEWS=<path>, an empty folder outside the repository.
+#   No automated test runs this script. It sets up a manual agent run of deep-review with the
+#   plugin built by `cargo xtask build`.
 set -euo pipefail
 
 root=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/feature.XXXXXX")" && pwd -P)

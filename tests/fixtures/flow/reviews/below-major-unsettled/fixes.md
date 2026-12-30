@@ -1,7 +1,7 @@
 | ID | Title | Severity | Decision | Status | Files Touched | Note |
 | --- | --- | --- | --- | --- | --- | --- |
 | LOG-1 | Counts include empty words | Suggestion | — | blocked | `wordstats/stats.py` | — |
-| LOG-2 | Ties have no order | Suggestion | — | unclear | `wordstats/stats.py` | — |
+| LOG-2 | Ties have no order | Suggestion | — | unclear | — | — |
 
 <a id="log-1"></a>
 ### [LOG-1] Counts include empty words

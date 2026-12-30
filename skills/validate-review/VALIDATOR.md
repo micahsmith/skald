@@ -83,7 +83,7 @@ MUST then hold each of those fixes.
 
 ## Performance
 
-You judge all the performance issues of the review.
+You judge all the performance issues that your prompt lists.
 
 First, check that the claim is true: the code does the work that the issue describes. Then, when you
 weigh the proposed solution, decide whether the issue is worth fixing. It is worth fixing when at
@@ -133,7 +133,8 @@ Follow these rules for the test:
 | `unclear` | You could neither confirm nor disprove the issue. State what is missing. |
 
 Choose `rejected` only with evidence. A guard you have read is evidence, and so is the result of a
-temporary test. Choose `unclear` when you merely doubt the issue.
+temporary test. For `behavior` and `performance`, choose `unclear` when you merely doubt the issue.
+For `design`, follow "Design".
 
 ### Judgment
 
