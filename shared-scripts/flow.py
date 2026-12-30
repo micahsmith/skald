@@ -43,17 +43,19 @@ def rank(severity):
     return SEVERITIES.index(severity if severity in SEVERITIES else "Major")
 
 
-# VERDICTS copies VERDICTS in skills/validate-review/scripts/triage.py. CONFIRMED copies the
-# verdicts that shown_status in triage.py counts as validated: all but the verdicts of
-# SHOWN_AS_VERDICT. The copies MUST change together.
+# VERDICTS copies VERDICTS in skills/validate-review/scripts/triage.py. READY_VERDICTS copies the
+# verdicts that first_status in triage.py gives a status of its own, and READY_STATUSES copies the
+# statuses that shown_status shows for them. An issue with one of them is ready to fix. The copies
+# MUST change together.
 VERDICTS = ("open", "confirmed", "confirmed-alt", "rejected", "unclear", "unchecked")
-CONFIRMED = ("confirmed", "confirmed-alt")
+READY_VERDICTS = ("confirmed", "confirmed-alt", "unchecked")
+READY_STATUSES = ("validated", "unchecked")
 # The verdicts that shown_status in triage.py shows as themselves. Every other verdict shows as
 # validated. test_rank_and_verdict_copies_agree in tests/test-prepare-review.sh compares this copy
 # with triage.py's.
 SHOWN_AS_VERDICT = ("open", "rejected", "unclear", "unchecked")
-# The shown statuses of triage.py summary that need the user, apart from a confirmed issue without
-# a fixed row.
+# The shown statuses of triage.py summary that need the user, apart from an issue with a verdict in
+# READY_VERDICTS and without a fixed or declined row.
 NEEDS_USER = ("unclear", "blocked", "awaiting-decision")
 # The punctuation that reaches a child step's prompt without shell expansion or splitting, beside
 # letters and digits.
@@ -547,7 +549,8 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
     stops for an awaiting-decision issue of any severity. A passing gate records the number of
     validated and unchecked issues of the directory in a VALIDATED line and whether fixes.md has a
     fixed Major row in a FIXED_MAJOR line. Returns the rows of the commit and the user commit that
-    made a commit, in order."""
+    made a commit, in order. A new option in the fix child's prompt MUST come with a new fix-review
+    marker in MARKERS of probe_check.py."""
     option = f" --min-sev {floor}" if floor else ""
     if leave_choices:
         option += " --leave-choices"
@@ -573,7 +576,8 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
 
 def review_step(run, label, base, floor=None, focus=None):
     """Returns the review child of label, whose review starts at base. floor is the lowest severity
-    to report, and focus the --focus list. None leaves the option out."""
+    to report, and focus the --focus list. None leaves the option out. A new option in this prompt
+    MUST come with a new marker for the review skill in MARKERS of probe_check.py."""
     prompt = run.review_prompt(label, base)
     if floor:
         prompt += f" --min-sev {floor}"
@@ -676,9 +680,9 @@ def fixes_finished(statuses):
 
 
 def fixes_complete(statuses):
-    """Tells whether a Statuses: line passes fixes_finished and counts no validated or unchecked
-    row."""
-    return fixes_finished(statuses) and not re.search(r"\b(validated|unchecked)\b", statuses)
+    """Tells whether a Statuses: line passes fixes_finished and counts no row in READY_STATUSES."""
+    ready = "|".join(READY_STATUSES)
+    return fixes_finished(statuses) and not re.search(rf"\b({ready})\b", statuses)
 
 
 def needs_you(lines):
@@ -758,7 +762,7 @@ def gate(run, step, prefix, folder, stop_undecided):
                 f"{count} {status} row{'' if count == '1' else 's'}"
                 for count, status in left))
     if not causes:
-        found = re.findall(r"(\d+) (?:validated|unchecked)\b", statuses)
+        found = re.findall(rf"(\d+) (?:{'|'.join(READY_STATUSES)})\b", statuses)
         step.detail = (f"VALIDATED: {sum(map(int, found))}\n"
                        f"FIXED_MAJOR: {'yes' if fixed_major(folder) else 'no'}")
         return None
@@ -791,14 +795,20 @@ def rows_below_major(run):
     return below[:-1] or ["None."]
 
 
-def declined_section(run):
+def declined_section(run, tables=None):
     """Returns the lines of the batch section "Declined Issues", after its heading: for each
-    recorded review with a declined issue, a link to its status.md, then its declined issues."""
+    recorded review with a declined issue, a link to its status.md, then its declined issues.
+    tables, when given, is what review_tables returns for those reviews and spares the read of each
+    fixes.md table."""
+    if tables is None:
+        fixes = [(review, review_table(os.path.join(run.log_dir, review), "fixes.md"))
+                 for review in recorded_reviews(run)]
+    else:
+        fixes = [(review, rows) for review, _, rows in tables]
     lines = []
-    for review in recorded_reviews(run):
+    for review, rows in fixes:
         folder = os.path.join(run.log_dir, review)
-        declined = [row for row in review_table(folder, "fixes.md")
-                    if row.get("Status") == "declined"]
+        declined = [row for row in rows if row.get("Status") == "declined"]
         if declined:
             reasons = fix_reasons(folder)
             issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Title')} | "
@@ -876,7 +886,7 @@ def final_check_issues(run, label, where, rows=None):
     issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Verdict')} | "
               f"{row.get('Title')}"
               for row in sorted(rows, key=lambda row: not is_design_level(row))
-              if row.get("Verdict") in CONFIRMED + ("unclear", "unchecked")
+              if row.get("Verdict") in READY_VERDICTS + ("unclear",)
               and row.get("Severity") not in BELOW_MAJOR]
     if not issues:
         return ["None."]
@@ -935,10 +945,9 @@ def issues_section(tables):
 def open_issues(validation, fixes):
     """Returns the line "- <ID> | <Severity> | <shown status> | <title>" of each issue of a review,
     given its validation.md and fixes.md rows, that needs the user: a shown status in NEEDS_USER, a
-    confirmed verdict without a fixed row, or an unchecked verdict without a fixed or declined row.
-    Issues that pass is_design_level come first. Within each part, issues come in the order of
-    SEVERITIES, then of validation.md. The shown status follows shown_status in
-    skills/validate-review/scripts/triage.py."""
+    verdict in READY_VERDICTS without a fixed or declined row. Issues that pass is_design_level come
+    first. Within each part, issues come in the order of SEVERITIES, then of validation.md. The
+    shown status follows shown_status in skills/validate-review/scripts/triage.py."""
     statuses = {}
     for row in fixes:
         for ident in row.get("ID", "").split(","):
@@ -948,8 +957,8 @@ def open_issues(validation, fixes):
         verdict = row.get("Verdict")
         status = statuses.get(first_id(row))
         shown = status or (verdict if verdict in SHOWN_AS_VERDICT else "validated")
-        if (shown in NEEDS_USER or (verdict in CONFIRMED and status != "fixed")
-                or (verdict == "unchecked" and status not in ("fixed", "declined"))):
+        if shown in NEEDS_USER or (verdict in READY_VERDICTS
+                                   and status not in ("fixed", "declined")):
             severity = row.get("Severity")
             line = f"- {row.get('ID')} | {severity} | {shown} | {row.get('Title')}"
             found.append(((not is_design_level(row), rank(severity)), line))

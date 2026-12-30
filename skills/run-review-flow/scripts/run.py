@@ -165,7 +165,7 @@ class Run(flow.Run):
         rounds = [table for table in tables if table[0] != check]
         lines += ["", "### Issues That Need You", ""] + flow.issues_section(rounds)
         if fix:
-            lines += ["", "### Declined Issues", ""] + flow.declined_section(self)
+            lines += ["", "### Declined Issues", ""] + flow.declined_section(self, tables)
             checked = next((table[1] for table in tables if table[0] == check), None)
             lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
                 self, self.check_label, f"on `{self.target}`", checked)

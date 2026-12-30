@@ -56,8 +56,8 @@ for skill in SKILLS if init is not None else ():
 # Each marker is a text that only a SKILL.md new enough for the shared loop holds. The check reads
 # the whole file, because argument hints do not change with every new behavior. The init event names
 # no skill file, so the check reads each prefixed skill's SKILL.md under its plugin path. A bare
-# skill has no path in the init event, and the event does not say which copy wins, so the check reads
-# both the worktree's copy and the user's copy, and skips a copy that does not exist.
+# skill has no path in the init event, and the event does not say which copy wins, so the check
+# reads both the worktree's copy and the user's copy, and skips a copy that does not exist.
 MARKERS = {"deep-review": "--focus", "validate-review": "unchecked", "fix-review": "declined"}
 plugin_paths = {}
 for plugin in (init or {}).get("plugins") or []:

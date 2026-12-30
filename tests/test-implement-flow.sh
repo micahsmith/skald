@@ -1754,7 +1754,7 @@ test_loop_ends_without_a_fixed_major_row() {
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
 }
 
 test_loop_end_ignores_later_fixes_md_changes() {
@@ -1798,11 +1798,6 @@ test_loop_ends_after_round_3() {
   assert_no_focus final-r1-review
 }
 
-# Prints the lines of the batch section "Final Check Issues" in stdout, after its heading.
-final_check_issues() {
-  awk '$0 == "### Final Check Issues" { on = 1; next } on && /^### / { exit } on' <<< "$stdout"
-}
-
 test_round_3_commits_reach_the_final_check() {
   three_rounds
   assert_eq final-check-review "$(step_after final-suite-commit)"
@@ -1810,7 +1805,7 @@ test_round_3_commits_reach_the_final_check() {
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
 }
 
 test_final_suite_commit_reaches_the_final_check() {
@@ -1869,7 +1864,7 @@ test_batch_holds_every_item() {
   assert_contains "$t5" 'The output matches the output that the section shows.'
   agents=$(grep -F 'agent-tests/T3.md' <<< "$stdout") || fail "no line links agent-tests/T3.md"
   assert_word "$agents" 1
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
 }
@@ -2216,7 +2211,7 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_eq '' "$(rows | awk '$2 == "stop"')"
   run_py batch "$LOG"
   assert_status 0
-  issues=$(final_check_issues)
+  issues=$(section 'Final Check Issues')
   assert_contains "$issues" reviews/04-final-check/status.md
   awk 'index($0, "- SEC-1 | Major | confirmed |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
     fail "$(printf 'no line starts with - SEC-1 | Major | confirmed |:\n%s' "$issues")"
@@ -2239,8 +2234,8 @@ test_final_check_unclear_and_unchecked_major_issues_reach_the_batch() {
   drive_to done
   run_py batch "$LOG"
   assert_status 0
-  assert_contains "$(final_check_issues)" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
-  assert_contains "$(final_check_issues)" '- STY-1 | Major | unchecked | Misleading name'
+  assert_contains "$(section 'Final Check Issues')" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
+  assert_contains "$(section 'Final Check Issues')" '- STY-1 | Major | unchecked | Misleading name'
 }
 
 # plan-2026-12-15.md T31

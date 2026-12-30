@@ -395,10 +395,10 @@ test_bad_floor_creates_no_review_dir() {
 }
 
 # Compares flow.py's copies of the severities, the verdicts, and is_design_level with triage.py's.
-# The verdicts are the ones for which shown_status returns validated. The test imports triage.py and
-# parses flow.py with ast, because tests must not import flow.
+# A ready verdict is one for which first_status returns a status other than the verdict. The test
+# imports triage.py and parses flow.py with ast, because tests must not import flow.
 test_rank_and_verdict_copies_agree() {
-  local values names below floor verdicts confirmed
+  local values names below floor
   values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
 import ast, sys, types
 sys.path.insert(0, sys.argv[1])
@@ -406,17 +406,18 @@ import triage
 consts = {}
 tree = ast.parse(open(sys.argv[2]).read())
 for node in tree.body:
-    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED", "SHOWN_AS_VERDICT", "NEEDS_USER"):
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "READY_VERDICTS", "READY_STATUSES", "SHOWN_AS_VERDICT", "NEEDS_USER"):
         consts[node.targets[0].id] = ast.literal_eval(node.value)
 def row(verdict):
-    return types.SimpleNamespace(cells={"verdict": verdict})
+    return types.SimpleNamespace(cells={"verdict": verdict, "judgment": "mechanical",
+                                        "risk": "low", "deviates": "no"})
 copy = [n for n in tree.body if getattr(n, "name", "") == "is_design_level"]
 flow = {}
 exec(compile(ast.Module(body=copy, type_ignores=[]), sys.argv[2], "exec"), flow)
 differs = [f"{d}/{j}" for d in ("yes", "no", "—") for j in ("mechanical", "choice", "design", "—")
            if flow["is_design_level"]({"Deviates": d, "Judgment": j})
            != triage.is_design_level(types.SimpleNamespace(cells={"deviates": d, "judgment": j}))]
-validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
+ready = [v for v in triage.VERDICTS if triage.first_status(row(v), False)[0] != v]
 shown_itself = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == v]
 needs = [s for s in triage.STATUSES + triage.VERDICTS if s != "validated" and triage.needs_you(None, s)]
 print("DIFFERS=" + " ".join(differs))
@@ -430,22 +431,23 @@ print("NEEDSFLOW=" + " ".join(sorted(consts["NEEDS_USER"])))
 print("NEEDSTRIAGE=" + " ".join(sorted(set(needs))))
 print("BELOW=" + " ".join(consts["BELOW_MAJOR"]))
 print("FLOOR=" + consts["LOOP_FLOOR"])
-print("VERDICTS=" + " ".join(validated))
-print("CONFIRMED=" + " ".join(consts["CONFIRMED"]))
+print("READY=" + " ".join(ready))
+print("FLOWREADY=" + " ".join(consts["READY_VERDICTS"]))
+print("READYSHOWN=" + " ".join(dict.fromkeys(triage.shown_status(row(v), None) for v in ready)))
+print("FLOWREADYSHOWN=" + " ".join(consts["READY_STATUSES"]))
 PY
   )
   names=$(sed -n 's/^NAMES=//p' <<< "$values")
   below=$(sed -n 's/^BELOW=//p' <<< "$values")
   floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
-  verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
-  confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
   assert_eq "$(sed -n 's/^DIFFERS=//p' <<< "$values")" ""
   assert_eq "$(sed -n 's/^FLOWSEV=//p' <<< "$values")" "$names"
   assert_eq "$(sed -n 's/^FLOWVERDICTS=//p' <<< "$values")" "$(sed -n 's/^TRIVERDICTS=//p' <<< "$values")"
   assert_eq "$(sed -n 's/^SHOWN=//p' <<< "$values")" "$(sed -n 's/^SHOWNTRIAGE=//p' <<< "$values")"
   assert_eq "$(sed -n 's/^NEEDSFLOW=//p' <<< "$values")" "$(sed -n 's/^NEEDSTRIAGE=//p' <<< "$values")"
   assert_eq "${names#* $floor }" "$below"
-  assert_eq "$confirmed" "$verdicts"
+  assert_eq "$(sed -n 's/^FLOWREADY=//p' <<< "$values")" "$(sed -n 's/^READY=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^FLOWREADYSHOWN=//p' <<< "$values")" "$(sed -n 's/^READYSHOWN=//p' <<< "$values")"
   setup_repo
   local severity
   for severity in $names; do

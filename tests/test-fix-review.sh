@@ -668,6 +668,12 @@ test_needs_with_new_file_queues_the_issue() {
   assert_contains "$(row LOG-1)" '| queued | `a.sh`, `d.sh` | — |'
 }
 
+test_needs_line_list_inside_footprint_is_an_ordinary_block() {
+  ingest_blocked_with_needs "a.sh:5, 9"
+  assert_contains "$stdout" "LOG-1: queued for one retry"
+  assert_contains "$(row LOG-1)" '| queued | `a.sh` |'
+}
+
 # Runs LOG-1 and ingests blocked returns until it is blocked. The second return has TESTS value $1.
 ingest_blocked_with_tests() {
   ingest_blocked_with_needs "a.sh"
@@ -1306,6 +1312,21 @@ test_skill_states_the_floor() {
     fail "no sentence of fix-review's SKILL.md says an issue below the floor stays validated"
 }
 
+# Step 5 of fix-review names the rows that a test failure can count against, so that a row whose
+# fixer changed nothing keeps its status and its reason.
+step_5() {
+  sed -n '/^### 5\. Verify$/,/^### 6\. Report$/p' "$REPO/skills/fix-review/SKILL.md" |
+    tr '\n' ' '
+}
+
+test_only_fixed_rows_take_part_in_the_attribution() {
+  assert_contains "$(step_5)" 'Only `fixed` rows take part in the attribution, in both modes.'
+}
+
+test_a_declined_repair_keeps_its_status_when_the_failure_remains() {
+  assert_contains "$(step_5)" 'A row that its repair fixer left `declined` MUST keep that status'
+}
+
 # Writes the declined fixer return of ID $1, with NOTE $2.
 declined_return() {
   printf 'ID: %s\nSTATUS: declined\nFILES: none\nTESTS: none — not run (nothing changed)\nNEEDS: none\nNOTE: %s\n' \
@@ -1321,6 +1342,39 @@ started_style_issue() {
   assert_status 0
   run triage start "$D" 1
   assert_status 0
+}
+
+# Validates and fixes a review with one style issue per argument, as report_issues takes them.
+queued_style_issues() {
+  review_with_issues "$@"
+  run triage validate "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+}
+
+test_start_joins_unchecked_rows_with_the_same_files() {
+  queued_style_issues "[STY-1]|One|Style|\`a.sh:1\`, \`b.sh:1\`" \
+    "[STY-2]|Two|Style|\`b.sh:2\`, \`a.sh:2\`"
+  start_free 4
+  assert_starts STY-1+STY-2
+  assert_eq in-progress "$(status_of STY-2)"
+  assert_contains "$stdout" "Queued: 0"
+}
+
+test_start_keeps_unchecked_rows_with_different_or_no_files_apart() {
+  queued_style_issues "[STY-1]|One|Style|\`a.sh:1\`" "[STY-2]|Two|Style|\`b.sh:1\`" \
+    "[STY-3]|Three|Style|none" "[STY-4]|Four|Style|none"
+  start_free 4
+  assert_starts STY-1 STY-2
+  assert_eq "$(printf '%s\n' 'UNIT STY-1' 'UNIT STY-2')" "$(printf '%s\n' "$stdout" | grep '^UNIT')"
+  run triage set "$D" STY-1 status=skipped reason=no
+  assert_status 0
+  run triage set "$D" STY-2 status=skipped reason=no
+  assert_status 0
+  start_free 4
+  assert_starts STY-3
+  assert_not_started STY-4
 }
 
 # plan-2026-12-29.md T7
@@ -1469,8 +1523,8 @@ EOF2
   run triage start "$D" 1
   assert_status 0
   assert_contains "$stdout" 'decision: User chose to split the function.'
-  case $stdout in *verdict:*) fail "start printed a verdict line: $stdout" ;; esac
-  case $(entry sty-1) in *Reason:*) fail "the entry has a Reason line: $(entry sty-1)" ;; esac
+  assert_lacks "$stdout" verdict:
+  assert_lacks "$(entry sty-1)" Reason:
 
   declined_return STY-1 'The project guide asks for this form.'
   run triage ingest "$D"

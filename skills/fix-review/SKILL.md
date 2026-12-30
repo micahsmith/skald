@@ -1,6 +1,6 @@
 ---
 name: fix-review
-description: Applies the validated fixes of a `deep-review` review directory, and records each fix in the directory's `fixes.md`.
+description: Applies the fixes of a validated `deep-review` review directory, and records the results in the directory's `fixes.md`.
 argument-hint: "[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]"
 disable-model-invocation: true
 ---
@@ -109,8 +109,9 @@ the harness can choose one. It reports:
 
 Start the first fixers now, and keep the pool running through step 4. Run
 `python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus the fixers still
-running. `start` joins grouped `queued` rows into units, starts at most `<free>` units that share no
-file with a running unit, sets their rows to `in-progress`, and prints each started unit.
+running. `start` joins grouped `queued` rows into units. It also joins `unchecked` `queued` rows that
+have no decision and the same files. It starts at most `<free>` units that share no file with a
+running unit, sets their rows to `in-progress`, and prints each started unit.
 
 Start one fixer per printed unit, on the model in its `model:` line. `mid-size` means a mid-size
 model (such as Sonnet) when the harness can choose one. `session default` means your own model.
@@ -215,8 +216,8 @@ After the last fixer returns, run the tests yourself:
 If the project has no tests, or no line holds a command in automatic mode, skip this step and state
 that in step 6.
 
-Only `fixed` rows take part in the attribution, in both modes. You MUST NOT start a repair fixer for
-a row with another status.
+Only `fixed` rows take part in the attribution, in both modes. Report a failure that matches only
+rows with another status to the user, and leave it alone.
 
 In interactive mode, attribute each failure to a row by footprint: match the failing file or test to
 the files in the row's Files Touched in `fixes.md`. In automatic mode, attribute each failing

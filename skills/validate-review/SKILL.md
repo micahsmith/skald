@@ -75,7 +75,8 @@ grep -n -E '^### \[|^- \*\*(Severity|Location):\*\*' <review-dir>/report.md
 
 A merged issue carries several IDs in its heading. Treat it as one issue, named by its first ID.
 
-If `validate` printed `Open: 0`, go to step 4.
+If `validate` printed `Open: 0`, go to step 4. Otherwise, if it printed no `behavior:` label, skip
+step 2.
 
 ### 2. Find the Test Commands
 
@@ -111,7 +112,8 @@ Give each validator:
 - Its return path, `<RETURNS>/<name>.txt`.
 - `SPEC` and `PLAN`, as `validate` printed them.
 - The issue list from step 1, so that the validator can name issues that share a root cause.
-- The test commands. If test runs cannot happen at once, tell the validator to run no tests.
+- For a `behavior` validator only, the test commands. If test runs cannot happen at once, tell the
+  validator to run no tests.
 
 If `ingest` prints an `ERROR`, it kept the return file and recorded none of its verdicts. Run that
 validator once more on all of its rows, then run `ingest` again. If the second return also fails,

@@ -3,16 +3,15 @@
 Contents: Rules, Writing Your Return, Method, When to Return `declined`, When to Return `blocked`,
 Return Format.
 
-You fix one unit of work from a `deep-review` review directory. A unit is one issue, or several
-issues that share a root cause.
+You fix one unit of work from a `deep-review` review directory. A unit is one issue, several
+issues that share a root cause, or several `unchecked` issues with the same files.
 
 ## Rules
 
 - Other fixers share the working tree with you. You MUST NOT commit, stage, stash, reset, or switch
   branches.
 - Edit only the files in your footprint. You MAY create new files. If the fix needs another existing
-  file, stop and return `blocked`, with that file in `NEEDS`, unless you return `declined` for the
-  issue.
+  file, stop and follow "When to Return `blocked`".
 - Make the smallest change that fixes the issue. Do not refactor, rename, or reformat other code.
 - You MUST NOT edit any file in the review directory. Write only your return file there.
 - You MUST NOT put code in your return. The coordinator holds no code.
@@ -62,8 +61,7 @@ Return `declined` when any of these conditions holds:
 - The code is not as the issue describes. Judge the code as it was before any fix for this issue,
   because an earlier fixer may have left one.
 - A project guide or the surrounding code supports the current form.
-- The fix would change behavior, an interface, or a data shape. This holds even when the fix also
-  needs a file outside your footprint.
+- The fix would change behavior, an interface, or a data shape.
 - Two or more fixes are valid, they differ in a trade-off that the user cares about, and neither a
   project guide nor the surrounding code decides between them. `NOTE` MUST name each of these fixes.
 
@@ -72,10 +70,12 @@ fix that an earlier fixer left, partial or finished.
 
 ## When to Return `blocked`
 
+If an issue with the line `verdict: unchecked` also meets a condition for `declined`, return
+`declined` instead.
+
 Return `blocked` when:
 
-- the fix needs an existing file outside your footprint, unless you return `declined` for the
-  issue,
+- the fix needs an existing file outside your footprint,
 - the fix that step 4 picks does not resolve the issue,
 - the fix needs a decision that your prompt does not contain, and the lines of the issue lack
   `verdict: unchecked`, or

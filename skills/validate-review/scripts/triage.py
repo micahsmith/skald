@@ -134,7 +134,8 @@ RETURN_FENCE = re.compile(r"[ \t]*(```|~~~)")
 RETURN_KEY = re.compile(r"([A-Z]+):")
 HEADING = re.compile(r"#+ ")
 FIELD = re.compile(r"(?:- )?\*\*([^*]+):\*\*(.*)")
-LINE_NUMBERS = re.compile(r":[0-9][-0-9:, –]*\Z")
+# A number after a comma counts as a line number only when it ends its entry, so 2fa.py stays a path.
+LINE_NUMBERS = re.compile(r":[0-9][-0-9: –]*(?:,\s*[0-9][-0-9: –]*)*(?=\s*(?:,|\Z))")
 
 
 def trim(s):
@@ -224,11 +225,11 @@ def normalize_paths(value):
     if trim(value).lower() == "none":
         return ""
     out = []
-    for path in value.split(","):
-        path = trim(path.replace("`", ""))
+    # Line numbers go before the split, because a list such as a.sh:5, 7 holds commas.
+    for path in LINE_NUMBERS.sub("", value.replace("`", "")).split(","):
+        path = trim(path)
         while path.startswith("./"):
             path = path[2:]
-        path = LINE_NUMBERS.sub("", path)
         if path:
             out.append(f"`{path}`")
     return ", ".join(out)
@@ -371,7 +372,7 @@ class Section:
         self.ids = ids
         self.title = title
         self.severity = None
-        self.location = ""
+        self.body = []
 
 
 def location_text(lines):
@@ -407,7 +408,6 @@ class Report:
         fence = None
         section = None
         in_header = True
-        bodies = []
         for i, line in enumerate(self.lines):
             if fence:
                 if fence_closes(line, fence):
@@ -427,19 +427,17 @@ class Report:
                     section = None
                     if level == 3 and line.startswith("### ["):
                         section = self.add_section(i)
-                        bodies.append([])
             elif in_header:
                 h = re.match(r"- \*\*(Date|Target|Base|Spec|Plan):\*\*(.*)", line)
                 if h:
                     self.header.setdefault(h.group(1), trim(h.group(2)))
             elif section:
-                bodies[-1].append(line)
+                section.body.append(line)
                 if section.severity is None:
                     s = re.match(r"- \*\*Severity:\*\*(.*)", line)
                     if s:
                         section.severity = esc(flat(s.group(1)))
-        for section, body in zip(self.sections, bodies):
-            section.location = location_text(body)
+        for section in self.sections:
             section.severity = section.severity or "—"
 
     def add_section(self, i):
@@ -777,15 +775,18 @@ class Validation(Table):
 
     def mark_unchecked(self, report):
         """Gives each open row with the policy style the verdict unchecked."""
-        location_of = {id_: section.location for section in report.sections for id_ in section.ids}
+        rows = [row for row in self.rows
+                if row.cells["verdict"] == "open" and policy(row.cells["id"]) == "style"]
+        if not rows:
+            return
+        body_of = {id_: section.body for section in report.sections for id_ in section.ids}
         top = os.path.realpath(git("rev-parse", "--show-toplevel").stdout.rstrip("\n"))
         tracked = set(git("ls-files", "-z", "--full-name", "--", ":/").stdout.split("\0"))
-        for row in self.rows:
+        for row in rows:
             cells = row.cells
-            if cells["verdict"] == "open" and policy(cells["id"]) == "style":
-                cells["verdict"] = "unchecked"
-                location = location_of.get(first_id(cells["id"]), "")
-                cells["footprint"] = esc(location_files(location, top, tracked)) or "—"
+            cells["verdict"] = "unchecked"
+            location = location_text(body_of.get(first_id(cells["id"]), []))
+            cells["footprint"] = esc(location_files(location, top, tracked)) or "—"
 
     def check(self, ret, block, id_, cites):
         verdict = field_keyword(block, "VERDICT")
@@ -925,9 +926,9 @@ class Fixes(Table):
         if block.get("NOTE", "") == "":
             ret.reject(f"{id_}: NOTE is empty.")
         files = block.get("FILES", "")
-        if status == "fixed" and normalize_paths(files) == "" and trim(files).lower() != "none":
-            ret.reject(f"{id_}: FILES is empty, but the status is fixed.")
         named = normalize_paths(files)
+        if status == "fixed" and not named and trim(files).lower() != "none":
+            ret.reject(f"{id_}: FILES is empty, but the status is fixed.")
         if status == "declined" and named:
             ret.reject(f"{id_}: FILES names {named}, but the status is declined. Undo those "
                        "edits, then return FILES: none.")
@@ -1052,6 +1053,12 @@ class Fixes(Table):
                 partner = self.row_of.get(id_)
                 if partner in parent:
                     parent[find(partner)] = find(row)
+        first_with = {}
+        for row in queued:
+            files = frozenset(row_files(row))
+            # A row without files runs alone, so it joins no other row here.
+            if files and may_decline(row, validation):
+                parent[find(row)] = find(first_with.setdefault(files, row))
         units = {}
         for row in queued:
             units.setdefault(find(row), []).append(row)
@@ -1169,7 +1176,7 @@ def ingest_files(folder, names, cites, quiet=False):
     paths = [f"{returns}/{name}.txt" for name in names] if names else return_files(returns)
     found = False
     failed = 0
-    validation = Validation(folder)
+    validation = Validation(folder) if paths else None
     for path in paths:
         if not os.path.isfile(path):
             if names:
@@ -1223,7 +1230,7 @@ def run_validate(folder, args):
     doc.mark_unchecked(report)
     doc.save()
     open_rows = [row for row in doc.rows if row.cells["verdict"] == "open"]
-    for name in POLICIES[:-1]:
+    for name in POLICIES:
         rows = [row for row in open_rows if policy(row.cells["id"]) == name]
         if rows:
             print(f"{name}:")

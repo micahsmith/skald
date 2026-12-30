@@ -381,7 +381,7 @@ test_unchecked_issue_shows_its_own_status() {
   verdicts=$(printf '%s\n' "$stdout" | grep '^Verdicts:')
   assert_contains "$counts" '1 queued'
   assert_contains "$counts" '1 unchecked'
-  case $counts in *validated*) fail "the Statuses line counts validated: $counts" ;; esac
+  assert_lacks "$counts" validated
   case $verdicts in *' 2 unchecked') ;; *) fail "the Verdicts line ends otherwise: $verdicts" ;; esac
   assert_contains "$(line_of STY-1)" '**unchecked**'
   assert_word "$(part_ids 'All other issues')" STY-1

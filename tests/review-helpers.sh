@@ -64,9 +64,9 @@ write_report() {
 }
 
 # Builds the next review directory with new_review_dir, and writes its report with one issue per
-# argument, as report_issues takes them. When VALIDATION is set, it holds the rows and the entries of
-# an existing validation.md, without the table header. Sets D and ABS_D. For a report that names a
-# spec, call setup_repo and with_spec first.
+# argument, as report_issues takes them. When VALIDATION is set, it holds the rows and the entries
+# of an existing validation.md, without the table header. Sets D and ABS_D. For a report that names
+# a spec, call setup_repo and with_spec first.
 review_with_issues() {
   new_review_dir
   write_report "$@"

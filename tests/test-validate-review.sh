@@ -466,6 +466,13 @@ test_footprint_spellings_load_as_one_path() {
   assert_contains "$(row SEC-2)" '| — | `src/a.js` |'
 }
 
+test_comma_separated_line_numbers_are_not_paths() {
+  ingest_footprints 'a.sh:5, 7, 9-12, 2fa.py' '`b.sh:5,7`, c.sh:3 – 4, 8'
+  assert_status 0
+  assert_contains "$(row SEC-1)" '| — | `a.sh`, `2fa.py` |'
+  assert_contains "$(row SEC-2)" '| — | `b.sh`, `c.sh` |'
+}
+
 test_absolute_footprint_path_is_rejected() {
   ingest_footprints '/repo/src/a.js' 'b.js'
   assert_status 3
@@ -608,6 +615,16 @@ revalidate() {
   rm -rf "$D/validation.md" "$D/returns"
   run triage validate "$D"
   assert_status 0
+}
+
+# VALIDATOR.md's shared Verdict table names the policy of each extra reason to reject, so that a
+# behavior validator cannot read one as its own.
+test_rejected_row_limits_each_extra_reason_to_its_policy() {
+  local row
+  row=$(grep '^| `rejected` |' "$VALIDATOR")
+  assert_contains "$row" 'false or already fixed.'
+  assert_contains "$row" 'For `design`, also when the spec or the plan accepts'
+  assert_contains "$row" 'For `performance`, also when the issue is not worth fixing.'
 }
 
 test_template_verdict_judgment_and_risk_values_are_ingested() {
