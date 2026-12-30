@@ -11,7 +11,7 @@ import sys
 # Importing flow.py would otherwise leave a __pycache__ in the skill folder.
 sys.dont_write_bytecode = True
 
-from flow import SKILLS
+from flow import PROBE_TEXTS, SKILLS
 
 log, child_status, worktree = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 logs = os.path.dirname(log)
@@ -53,12 +53,11 @@ for skill in SKILLS if init is not None else ():
         reasons.append("the child lacks the %s skill. Install it where a session in the worktree "
                        "loads it." % skill)
 
-# Each marker is a text that only a SKILL.md new enough for the shared loop holds. The check reads
-# the whole file, because argument hints do not change with every new behavior. The init event names
-# no skill file, so the check reads each prefixed skill's SKILL.md under its plugin path. A bare
-# skill has no path in the init event, and the event does not say which copy wins, so the check
-# reads both the worktree's copy and the user's copy, and skips a copy that does not exist.
-MARKERS = {"deep-review": "--focus", "validate-review": "unchecked", "fix-review": "declined"}
+# The check reads the whole SKILL.md, because argument hints do not change with every new behavior.
+# The init event names no skill file, so the check reads each prefixed skill's SKILL.md under its
+# plugin path. A bare skill has no path in the init event, and the event does not say which copy
+# wins, so the check reads both the worktree's copy and the user's copy, and skips a copy that does
+# not exist.
 plugin_paths = {}
 for plugin in (init or {}).get("plugins") or []:
     if isinstance(plugin, dict) and plugin.get("name") and plugin.get("path"):
@@ -66,9 +65,6 @@ for plugin in (init or {}).get("plugins") or []:
 config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 for name in found:
     prefix, _, skill = name.rpartition(":")
-    marker = MARKERS.get(skill)
-    if marker is None:
-        continue
     if prefix:
         roots = [plugin_paths[prefix]] if prefix in plugin_paths else []
     else:
@@ -80,10 +76,11 @@ for name in found:
                 text = handle.read()
         except OSError:
             continue
-        if marker not in text:
-            reasons.append("the child's %s skill is outdated: its SKILL.md lacks the text %s, "
-                           "which the run depends on. Install the same version of every review "
-                           "skill." % (name, marker))
+        missing = [required for required in PROBE_TEXTS[skill] if required not in text]
+        if missing:
+            reasons.append("the child's %s skill is outdated: its SKILL.md lacks %s, which the run "
+                           "depends on. Install the same version of every review skill."
+                           % (name, ", ".join(missing)))
             break
 
 try:

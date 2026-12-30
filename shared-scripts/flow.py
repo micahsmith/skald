@@ -24,6 +24,15 @@ HASH_HEAD = "| Entry | Hash |"
 BATCH_HEADING = "## Final Batch"
 SkillNames = collections.namedtuple("SkillNames", ("review", "validate", "fix"))
 SKILLS = SkillNames(review="deep-review", validate="validate-review", fix="fix-review")
+# The texts that each skill's SKILL.md MUST hold, or the probe refuses the skill as outdated: every
+# option that a flow passes to the skill, and a word for a behavior that no option shows.
+# assert_probe_covers_prompts in tests/flow-helpers.sh compares the options with the prompts.
+PROBE_TEXTS = {
+    SKILLS.review: ("--work-dir", "--base", "--spec", "--plan", "--label", "--min-sev", "--focus",
+                    "--no-fetch"),
+    SKILLS.validate: ("unchecked",),
+    SKILLS.fix: ("--auto", "--min-sev", "--leave-choices", "declined"),
+}
 FINAL_ROUNDS = 3
 ATTEMPTS = 2
 # Severities rank Blocking, Major, Suggestion, Style. SEVERITIES in
@@ -526,7 +535,7 @@ def polish(run, label):
     that made a commit."""
     # The polish child adds a fixes.md row for each validated or unchecked issue, so a recount
     # during record's replay would return 0 and drop this pass.
-    if run.newest_ok(label + "-gate").value("VALIDATED") in ("", "0"):
+    if run.newest_ok(label + "-gate").value("READY") in ("", "0"):
         return []
     prefix = label + "-polish"
     folder = review_folder(run, label)
@@ -543,11 +552,9 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
     floor, a severity or None, so those issues stay validated or unchecked. With leave_choices, the
     fix child leaves each choice awaiting-decision instead of taking the recommended option. With
     stop_undecided, the gate also stops for an awaiting-decision issue of any severity. A passing
-    gate records the number of validated and unchecked issues of the directory in a VALIDATED line
-    and whether fixes.md has a fixed Major row in a FIXED_MAJOR line. Returns the rows of the commit
+    gate records the number of validated and unchecked issues of the directory in a READY line and
+    whether fixes.md has a fixed Major row in a FIXED_MAJOR line. Returns the rows of the commit
     and the user commit that made a commit, in order."""
-    # A new option in this prompt MUST come with a new fix-review marker in MARKERS of
-    # probe_check.py.
     option = f" --min-sev {floor}" if floor else ""
     if leave_choices:
         option += " --leave-choices"
@@ -577,8 +584,6 @@ def fix_pass(run, label, folder, prefix, child_ident, commit_ident, message, flo
 def review_step(run, label, base, floor=None, focus=None):
     """Returns the review child of label, whose review starts at base. floor is the lowest severity
     to report, and focus the --focus list. None leaves the option out."""
-    # A new option in this prompt MUST come with a new marker for the review skill in MARKERS of
-    # probe_check.py.
     prompt = run.review_prompt(label, base)
     if floor:
         prompt += f" --min-sev {floor}"
@@ -765,9 +770,9 @@ def gate(run, step, prefix, folder, stop_undecided):
                 for count, status in left))
     if not causes:
         found = re.findall(rf"(\d+) (?:{'|'.join(READY_STATUSES)})\b", statuses)
-        # loop reads FIXED_MAJOR and polish reads VALIDATED from the round gate row, because the
+        # loop reads FIXED_MAJOR and polish reads READY from the round gate row, because the
         # polish pass changes fixes.md later. Nothing reads these lines of polish and tier gates.
-        step.detail = (f"VALIDATED: {sum(map(int, found))}\n"
+        step.detail = (f"READY: {sum(map(int, found))}\n"
                        f"FIXED_MAJOR: {'yes' if fixed_major(folder) else 'no'}")
         return None
     return Stop(step.ident, f"{prefix} gate: {'; '.join(causes)}", folder,

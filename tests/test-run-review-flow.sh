@@ -327,6 +327,7 @@ test_prompts_the_childs_tree_and_folder_and_the_probes_log() {
   assert_eq \
     "/code-skillset:deep-review $TARGET $MAIN --base $PROJ/scratch --label feature-x-r1 --no-fetch" \
     "$(prompt_of feature-x-r1-review)"
+  assert_probe_covers_prompts "$(prompt_of feature-x-r1-review)"
   assert_eq "/code-skillset:validate-review $PROJ/scratch/reviews/01-feature-x-r1" "$(key PROMPT)"
 }
 
@@ -636,7 +637,7 @@ test_polish_pass_counts_unchecked_issues() {
   REVIEW_feature_x_r1=unchecked-mixed
   start_run feature/x --fix --work-dir "$W"
   drive_to feature-x-r1-polish
-  grep -q 'VALIDATED: 3' "$LOG" || fail "the gate did not count the unchecked issues: $(cat "$LOG")"
+  grep -q 'READY: 3' "$LOG" || fail "the gate did not count the unchecked issues: $(cat "$LOG")"
   rec done
   assert_status 0
   assert_eq RESULT=failed "$stdout"
@@ -1178,6 +1179,7 @@ test_fix_sequence_prompts_and_commits() {
     "$(prompt_of feature-x-r1-review)"
   assert_same_commit "$TARGET" "$(base_of feature-x-r2-review)"
   assert_contains "$(prompt_of feature-x-r1-fix)" '--auto --min-sev Major'
+  assert_probe_covers_prompts "$(cut -d ' ' -f 2- "$SANDBOX/prompts")"
   assert_eq "/code-skillset:fix-review --auto --leave-choices $W/reviews/01-feature-x-r1" \
     "$(prompt_of feature-x-r1-polish)"
   assert_ends_with "$(prompt_of feature-x-check-review)" \
@@ -1541,7 +1543,7 @@ test_unchecked_issue_alone_starts_a_polish_step() {
   REVIEW_feature_x_r1=unchecked
   start_run feature/x --fix --work-dir "$W"
   drive_to feature-x-r1-polish
-  assert_contains "$(gate_row feature-x-r1)" 'VALIDATED: 1'
+  assert_contains "$(gate_row feature-x-r1)" 'READY: 1'
   advance
   assert_eq 'feature-x-r1-polish ok' "$(rows | grep '^feature-x-r1-polish ')"
 
@@ -1549,7 +1551,7 @@ test_unchecked_issue_alone_starts_a_polish_step() {
   REVIEW_feature_x_r1=unchecked-left
   start_run feature/x --fix --work-dir "$W"
   drive_to feature-x-r1-polish
-  assert_contains "$(gate_row feature-x-r1)" 'VALIDATED: 1'
+  assert_contains "$(gate_row feature-x-r1)" 'READY: 1'
   assert_child_fails_twice
 }
 

@@ -78,9 +78,8 @@ Any other doubt, such as a Failure Scenario that seems unlikely, belongs in `REA
 change the verdict.
 
 When you weigh the proposed solution, compare it with each fix that the issue names after
-"Alternatives:". If two or more of these fixes are valid and differ in a trade-off the user cares
-about, the judgment MUST be `choice`, even when a fix changes the structure of the code. `OPTIONS`
-MUST then hold each of those fixes.
+"Alternatives:". If two or more of these fixes are valid, the judgment MUST be `choice`, even when a
+fix changes the structure of the code. `OPTIONS` MUST then hold each of those fixes.
 
 ## Performance
 
@@ -91,7 +90,12 @@ weigh the proposed solution, decide whether the issue is worth fixing. It is wor
 least one of these conditions holds:
 
 - The cost grows with the amount of data or the number of requests, such as one query per row.
+- The cost is fixed, makes up at least a quarter of the unit of work it is part of, such as a
+  command, and is at least 0.1 seconds.
 - The fix adds no net lines of code.
+
+Estimate a fixed cost and its unit of work from the code, and do not benchmark. When an estimate is
+too close to call, count the condition as met.
 
 Return `rejected` when the claim is false or already fixed, and when the issue is not worth fixing.
 Start `REASON` with `False:` in the first case, and with `Not worth fixing:` in the second.

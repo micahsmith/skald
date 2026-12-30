@@ -33,9 +33,10 @@ each test you added, and each test command you ran with its result.
 2. **Check each unchecked issue.** No validator checked an issue whose lines in your prompt hold
    `verdict: unchecked`. Before you change anything for it, go through the conditions under "When to
    Return `declined`". To check the condition about the spec and the plan, take their paths from the
-   `SPEC=` and `PLAN=` lines in your prompt. Search each of those documents for what the fix changes.
-   If the plan is an index that links tier files, search those files too. If a condition holds, skip
-   steps 3 to 5 for that issue.
+   `SPEC=` and `PLAN=` lines in your prompt. Search each of those documents for the files,
+   functions, and terms that the fix changes, and read each section that names one. If the plan is
+   an index that links tier files, search those files too. If a condition holds, skip steps 3 to 5
+   for that issue.
 3. **Write the regression test.** Each fix to a bug MUST include a test that fails before the fix
    and passes after it. Write the test first, and confirm that it fails. Skip this step when:
    - the fix changes no behavior (style, comments, naming), or
@@ -68,9 +69,11 @@ Return `declined` when any of these conditions holds:
   because an earlier fixer may have left one.
 - A project guide or the surrounding code supports the current form.
 - The fix would change behavior, an interface, or a data shape.
-- The fix would change something that the spec or the plan states.
-- Two or more fixes are valid, they differ in a trade-off that the user cares about, and neither a
-  project guide nor the surrounding code decides between them. `NOTE` MUST name each of these fixes.
+- The fix would change a decision or an acceptance test that the spec or the plan states. `NOTE`
+  MUST name the document and the section.
+- The issue names another fix after "Alternatives:", two or more of the proposed solution and the
+  named fixes are valid, and neither a project guide nor the surrounding code decides between them.
+  `NOTE` MUST name each of these fixes.
 
 Before you return `declined`, undo by hand every edit made for the issue: your own edits, and any
 fix that an earlier fixer left, partial or finished.

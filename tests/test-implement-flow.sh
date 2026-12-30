@@ -2049,6 +2049,7 @@ test_loop_prompts_carry_the_floors() {
   polish_variants
   ON_STEP=collect_prompts
   drive_to done
+  assert_probe_covers_prompts "$(cut -d ' ' -f 2- "$SANDBOX/prompts")"
   r1=$WD/$R1_DIR
   assert_eq "/code-skillset:fix-review --auto --min-sev Major $r1" "$(prompt_of final-r1-fix)"
   assert_eq "/code-skillset:fix-review --auto --leave-choices $r1" "$(prompt_of final-r1-polish)"
@@ -2327,14 +2328,14 @@ test_unchecked_issue_alone_starts_a_polish_step() {
   new_run
   REVIEW_final_r1=unchecked
   drive_to final-r1-polish
-  assert_contains "$(gate_row final-r1)" 'VALIDATED: 1'
+  assert_contains "$(gate_row final-r1)" 'READY: 1'
   advance
   assert_eq 'final-r1-polish ok' "$(rows | grep '^final-r1-polish ')"
 
   fresh_run
   REVIEW_final_r1=unchecked-left
   drive_to final-r1-polish
-  assert_contains "$(gate_row final-r1)" 'VALIDATED: 1'
+  assert_contains "$(gate_row final-r1)" 'READY: 1'
   assert_child_fails_twice
 }
 

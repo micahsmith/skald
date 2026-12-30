@@ -167,6 +167,43 @@ prompt_of() {
   awk -v step="$1" '$1 == step { sub(/^[^ ]+ /, ""); print; exit }' "$SANDBOX/prompts"
 }
 
+# Prints each text that the probe requires of the skill $1, one per line. The probe names them when
+# it refuses a plugin whose SKILL.md files are empty.
+probe_texts() {
+  local root=$SANDBOX/probe-texts skill
+  if [ ! -d "$root" ]; then
+    mkdir -p "$root/bin"
+    ln -s "$REPO/tests/fixtures/flow/fake-claude" "$root/bin/claude"
+    git init -q "$root/wt"
+    for skill in deep-review validate-review fix-review; do
+      mkdir -p "$root/plugin/skills/$skill"
+      : > "$root/plugin/skills/$skill/SKILL.md"
+    done
+    PATH=$root/bin:$PATH FAKE_PLUGIN_ROOT=$root/plugin \
+      bash "$REPO/skills/implement-flow/scripts/probe.sh" "$root/wt" "$root/wd" \
+      "$root/wd/logs/probe.jsonl" > "$root/reasons" || true
+  fi
+  sed -n "s/^REASON: .*:$1 skill is outdated: its SKILL.md lacks \(.*\), which the run .*/\1/p" \
+    "$root/reasons" | awk '{ gsub(/, /, "\n"); print }'
+}
+
+# Fails unless the probe requires each option of the child prompts $1, one per line, from the skill
+# that the prompt runs.
+assert_probe_covers_prompts() {
+  local prompt skill word seen=0
+  while IFS= read -r prompt; do
+    skill=${prompt%% *}
+    skill=${skill##*[:/]}
+    for word in $prompt; do
+      case $word in --*) ;; *) continue ;; esac
+      seen=1
+      probe_texts "$skill" | grep -q -x -F -e "$word" ||
+        fail "PROBE_TEXTS in shared-scripts/flow.py lacks $word for $skill"
+    done
+  done <<< "$1"
+  [ "$seen" -eq 1 ] || fail "the prompts hold no option: $1"
+}
+
 # Appends "<KIND> <key names>" to $SANDBOX/kind-keys at the first step of each kind that
 # tests/fixtures/flow/keys.txt lists. A key on adjacent lines, such as TESTS, is named once.
 collect_kind_keys() {

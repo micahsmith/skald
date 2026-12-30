@@ -1,5 +1,7 @@
 # Tests for the shell scripts and the briefs of the implement-flow skill.
 
+. "$REPO/tests/flow-helpers.sh"
+
 # The only places that name the scripts, so that a port of a script changes only its helper.
 probe_sh() {
   run bash "$REPO/skills/implement-flow/scripts/probe.sh" "$@"
@@ -74,7 +76,8 @@ assert_probe_refuses() {
 
 test_probe_passes_when_the_review_skills_hold_their_markers() {
   setup_scripts
-  make_plugin '--focus' 'unchecked' 'declined'
+  make_plugin "$(probe_texts deep-review)" "$(probe_texts validate-review)" \
+    "$(probe_texts fix-review)"
   FAKE_PLUGIN_ROOT=$PLUGIN probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 0
 }
@@ -105,9 +108,23 @@ test_probe_refuses_a_deep_review_without_focus() {
   assert_probe_refuses deep-review --focus
 }
 
+test_probe_refuses_a_skill_that_lacks_any_one_text() {
+  local skill text
+  setup_scripts
+  make_plugin "$(probe_texts deep-review)" "$(probe_texts validate-review)" \
+    "$(probe_texts fix-review)"
+  for skill in deep-review validate-review fix-review; do
+    while IFS= read -r text; do
+      make_skill "$PLUGIN" "$skill" "$(probe_texts "$skill" | grep -v -x -F -e "$text")"
+      assert_probe_refuses "$skill" "lacks $text,"
+    done < <(probe_texts "$skill")
+    make_skill "$PLUGIN" "$skill" "$(probe_texts "$skill")"
+  done
+}
+
 test_probe_passes_when_a_bare_skill_holds_its_marker() {
   setup_scripts
-  make_skill "$HOME/.claude" fix-review 'declined'
+  make_skill "$HOME/.claude" fix-review "$(probe_texts fix-review)"
   FAKE_SKILLS=deep-review,validate-review,fix-review probe_sh "$WT" "$WD" "$PROBE_LOG"
   assert_status 0
 }
