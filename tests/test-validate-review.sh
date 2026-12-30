@@ -880,5 +880,7 @@ test_skills_state_the_policy_source_and_the_new_terms() {
   defined=$(rejected_definitions "$REPO"/skills/*/*.md | grep -v 'not worth fixing' || true)
   assert_eq '' "$defined"
   assert_contains "$(cat "$fixer")" 'verdict: unchecked'
+  blocks "$fixer" | grep -q -F 'change something that the spec or the plan states' ||
+    fail "no condition for declined in FIXER.md names the spec and the plan"
   grep -q '^STATUS: .*declined' "$fixer" || fail "the return format of FIXER.md lacks declined"
 }

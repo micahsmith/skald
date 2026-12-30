@@ -32,7 +32,10 @@ each test you added, and each test command you ran with its result.
    uncommitted changes in your footprint.
 2. **Check each unchecked issue.** No validator checked an issue whose lines in your prompt hold
    `verdict: unchecked`. Before you change anything for it, go through the conditions under "When to
-   Return `declined`". If one holds, skip steps 3 to 5 for that issue.
+   Return `declined`". If one holds, skip steps 3 to 5 for that issue. For the spec and the plan,
+   take the paths from the Spec and Plan lines of the `report.md` header, which are relative to the
+   review directory. Search each of those documents for what the fix changes. A line that reads
+   `none` names no document.
 3. **Write the regression test.** Each fix to a bug MUST include a test that fails before the fix
    and passes after it. Write the test first, and confirm that it fails. Skip this step when:
    - the fix changes no behavior (style, comments, naming), or
@@ -62,6 +65,7 @@ Return `declined` when any of these conditions holds:
   because an earlier fixer may have left one.
 - A project guide or the surrounding code supports the current form.
 - The fix would change behavior, an interface, or a data shape.
+- The fix would change something that the spec or the plan states.
 - Two or more fixes are valid, they differ in a trade-off that the user cares about, and neither a
   project guide nor the surrounding code decides between them. `NOTE` MUST name each of these fixes.
 
