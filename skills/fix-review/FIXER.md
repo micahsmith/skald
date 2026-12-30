@@ -32,10 +32,10 @@ each test you added, and each test command you ran with its result.
    uncommitted changes in your footprint.
 2. **Check each unchecked issue.** No validator checked an issue whose lines in your prompt hold
    `verdict: unchecked`. Before you change anything for it, go through the conditions under "When to
-   Return `declined`". If one holds, skip steps 3 to 5 for that issue. For the spec and the plan,
-   take the paths from the Spec and Plan lines of the `report.md` header, which are relative to the
-   review directory. Search each of those documents for what the fix changes. A line that reads
-   `none` names no document.
+   Return `declined`". To check the condition about the spec and the plan, take their paths from the
+   `SPEC=` and `PLAN=` lines in your prompt. Search each of those documents for what the fix changes.
+   If the plan is an index that links tier files, search those files too. If a condition holds, skip
+   steps 3 to 5 for that issue.
 3. **Write the regression test.** Each fix to a bug MUST include a test that fails before the fix
    and passes after it. Write the test first, and confirm that it fails. Skip this step when:
    - the fix changes no behavior (style, comments, naming), or
@@ -45,8 +45,11 @@ each test you added, and each test command you ran with its result.
       option from the `- Options:` line of the issue's `validation.md` entry.
    2. The `fix:` line exists: apply that fix, changed as the `decision:` line says.
    3. Otherwise: apply the proposed solution in `report.md`, changed as the `decision:` line says.
-      For an issue with the line `verdict: unchecked`, you MAY apply a better fix instead. You MUST
-      then name that fix in `NOTE`, and say that it replaces the proposed solution.
+      For an issue with the line `verdict: unchecked`, you MAY apply a better fix instead, but only
+      if none of the conditions under "When to Return `declined`" holds for that fix. Check the
+      better fix as step 2 says. If a condition holds, drop only the better fix, and apply the
+      proposed solution. When you apply a better fix, you MUST name it in `NOTE`, and say that it
+      replaces the proposed solution.
 
    If step 1 found a partial fix, finish it or replace it. Follow the patterns of the surrounding
    code.

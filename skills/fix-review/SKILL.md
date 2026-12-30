@@ -83,9 +83,10 @@ python3 scripts/triage.py fix <review-dir> [--auto] [--leave-choices] [--min-sev
 `fix` checks that every issue has a verdict and that `HEAD` contains the commit under review. It
 creates `fixes.md`, or adds a row for each issue that has none. It records any return file that an
 earlier session left, and returns each `in-progress` row to `queued`. Then it prints
-`RETURNS=<path>`, then the rows of each part that is not empty, under these labels: `Approvals:`,
-`Choices:`, `Not Fixed:`, `Discuss:`, and `Queued:`. A `group:` line under a row names the issues
-that share its root cause.
+`RETURNS=<path>`, `SPEC=<path>`, and `PLAN=<path>`, then the rows of each part that is not empty,
+under these labels: `Approvals:`, `Choices:`, `Not Fixed:`, `Discuss:`, and `Queued:`. `SPEC` and
+`PLAN` are absolute paths, or `none`. A `group:` line under a row names the issues that share its
+root cause.
 
 If `fix` exits 1 or 2, report its error and stop. Exit 3 means that it kept a rejected return file
 from an earlier session, and printed its path. Delete that file, because its row is `queued` again.
@@ -120,6 +121,7 @@ Give each fixer:
 
 - The absolute path to [FIXER.md](FIXER.md), which the fixer MUST read first.
 - The absolute path of the review directory.
+- The `SPEC=` and `PLAN=` lines that `fix` printed.
 - The unit's lines as `start` printed them. The `return:` line is the return path, and the `files:`
   lines are the footprint. The `note:`, `first fixer:`, `decision:`, and `fix:` lines of each row
   tell the fixer what to apply. The line `verdict: unchecked` tells the fixer to check the claim,

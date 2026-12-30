@@ -14,20 +14,23 @@ Commands:
                              label without rows is left out. End with Open: <n>. SPEC and PLAN are
                              absolute paths, or none.
   fix      <dir> [--auto] [--leave-choices] [--min-sev <severity>]
-                             Check that every report issue has a verdict in validation.md, and
-                             that HEAD contains the Target commit. Create fixes.md, or add a row to
-                             it for each issue that has none, with its first status. An unchecked
-                             issue starts as queued. --auto queues more rows. With --leave-choices,
+                             Check that every report issue has a verdict in validation.md, that
+                             HEAD contains the Target commit, and that each path on the Spec and
+                             Plan header lines is a file. Create fixes.md, or add a row to it for
+                             each issue that has none, with its first status. An unchecked issue
+                             starts as queued. --auto queues more rows. With --leave-choices,
                              --auto leaves each choice awaiting-decision. --min-sev adds rows only
                              for the issues whose severity ranks at or above <severity>. The ranks
                              are Blocking, Major, Suggestion, then Style, and any other severity
                              ranks as Major. A later fix without --min-sev adds the rows left out.
                              Create <dir>/returns, and record each return file in it. Set each
                              in-progress row to queued, and add `Partial fix may exist.` to its note
-                             when git shows a change in its files. Print RETURNS=<path>, then each
-                             part that has rows: Approvals:, Choices:, Not Fixed:, Discuss:, and
-                             Queued:. Print `  group: <IDs>` under a row whose issue names a group.
-                             End with Done: <n> fixed, <n> skipped.
+                             when git shows a change in its files. Print RETURNS=<path>,
+                             SPEC=<path>, and PLAN=<path>, then each part that has rows:
+                             Approvals:, Choices:, Not Fixed:, Discuss:, and Queued:. Print
+                             `  group: <IDs>` under a row whose issue names a group. End with
+                             Done: <n> fixed, <n> skipped. SPEC and PLAN are absolute paths, or
+                             none.
   ingest   <dir> [<name>...] Record each return file in <dir>/returns, then delete it. A block
                              with VERDICT: goes to validation.md, and a block with STATUS: goes to
                              fixes.md. With names, record only those files. A name is a file name
@@ -1328,11 +1331,15 @@ def run_fix(folder, args):
         die(f"these issues have no verdict in validation.md: {', '.join(unvalidated)}. "
             "Run validate-review on this review directory, then run fix again.")
     check_ancestry(report.target())
+    spec = resolve(folder, "Spec", report.document("Spec"))
+    plan = resolve(folder, "Plan", report.document("Plan"))
     fixes = Fixes(folder)
     fixes.extend(validation, auto, leave_choices, floor)
     returns = make_returns(folder)
     fixes.save()
     print(f"RETURNS={returns}")
+    print(f"SPEC={spec}")
+    print(f"PLAN={plan}")
     # Leftover returns go in first, so that a fixer that finished is not reset to queued.
     code = ingest_files(folder, [], report.cites(), quiet=True)
     fixes = Fixes(folder, required=True)

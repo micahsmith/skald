@@ -47,8 +47,9 @@ Follow these steps for each of your issues:
 5. **Assess the fix.** Choose the judgment, the risk, and the footprint.
 6. **Check the spec and plan.** Skip this step when your prompt names neither. Search the spec and
    the plan for the files, functions, and terms that your fix changes, and read each section that
-   names one. The fix deviates when it changes a decision, an interface, a data shape, or an
-   acceptance test that such a section states.
+   names one. If the plan is an index that links tier files, search those files too. The fix
+   deviates when it changes a decision, an interface, a data shape, or an acceptance test that such
+   a section states.
 7. **Find the root cause.** Scan the issue list. Name every other issue that the same fix would
    resolve.
 

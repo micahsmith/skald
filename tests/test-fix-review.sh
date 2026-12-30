@@ -157,6 +157,25 @@ test_dash_deviation_reads_as_no() {
   assert_eq queued "$(D=scratch/reviews/02-copy status_of LOG-3)"
 }
 
+test_fix_prints_absolute_spec_and_plan_paths() {
+  validated_fix_report
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "SPEC=$SANDBOX/repo/scratch/spec-2026-12-08.md
+PLAN=none" "$(printf '%s\n' "$stdout" | sed -n 2,3p)"
+}
+
+test_fix_with_a_missing_named_spec_writes_nothing() {
+  validated_fix_report
+  rm scratch/spec-2026-12-08.md
+  local before
+  before=$(snapshot)
+  run triage fix "$D"
+  assert_status 1
+  assert_contains "$stderr" "$SANDBOX/repo/scratch/spec-2026-12-08.md"
+  assert_eq "$before" "$(snapshot)"
+}
+
 test_parts_hold_exactly_the_documented_rows() {
   fix_default
   run triage set "$D" LOG-2 status=blocked reason=x
@@ -479,7 +498,7 @@ test_skill_names_the_strings_fix_prints() {
   run triage start "$D" 1
   assert_status 0
   out="$out$stdout"
-  for key in RETURNS= Approvals: Choices: 'Not Fixed:' Discuss: Queued: return: model: files: \
+  for key in RETURNS= SPEC= PLAN= Approvals: Choices: 'Not Fixed:' Discuss: Queued: return: model: files: \
     decision: note: fix: 'No queued rows.' 'No queued unit can start'; do
     assert_contains "$out" "$key"
     assert_contains "$skill" "$key"

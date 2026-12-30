@@ -951,7 +951,10 @@ test_skills_state_the_policy_source_and_the_new_terms() {
   defined=$(rejected_definitions "$REPO"/skills/*/*.md | grep -v -e 'not worth fixing' -e 'a reason not to fix' || true)
   assert_eq '' "$defined"
   assert_contains "$(cat "$fixer")" 'verdict: unchecked'
-  blocks "$fixer" | grep -q -F 'change something that the spec or the plan states' ||
+  sed -n '/^## When to Return `declined`$/,/^## When to Return `blocked`$/p' "$fixer" | blocks - |
+    grep -q -F 'change something that the spec or the plan states' ||
     fail "no condition for declined in FIXER.md names the spec and the plan"
+  blocks "$fixer" | grep -F '`SPEC=`' | grep -F '`PLAN=`' | grep -q -F 'your prompt' ||
+    fail "FIXER.md does not take the spec and the plan from the paths in the prompt"
   grep -q '^STATUS: .*declined' "$fixer" || fail "the return format of FIXER.md lacks declined"
 }
