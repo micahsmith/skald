@@ -6,6 +6,8 @@ set -uo pipefail
 #   given. Each test runs in its own subshell, inside a new folder that $SANDBOX names, with
 #   tests/lib.sh loaded. $REPO names the repository root. The script exits 0 only when at least one
 #   test ran and every test passed.
+#   With SKALD_BIN set to a skald binary, the tests run that binary in place of the Python scripts
+#   that it ports, through tests/skald-shim/python3.
 
 # A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
 unset CDPATH
@@ -17,6 +19,13 @@ unset GIT_NAMESPACE
 
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 export REPO
+
+if [ -n "${SKALD_BIN:-}" ]; then
+  SKALD_BIN=$(cd "$(dirname "$SKALD_BIN")" && pwd -P)/$(basename "$SKALD_BIN")
+  [ -x "$SKALD_BIN" ] || { printf 'SKALD_BIN names no program: %s\n' "$SKALD_BIN" >&2; exit 1; }
+  REAL_PYTHON3=$(command -v python3) || exit 1
+  export SKALD_BIN REAL_PYTHON3 PATH="$REPO/tests/skald-shim:$PATH"
+fi
 
 # Runs inside a command substitution, so the test's state and its exit end with that subshell.
 run_test() {
