@@ -117,22 +117,19 @@ class Run(flow.Run):
         yield Step("probe", "probe", [("LOG", flow.log_file(self, "probe.jsonl"))])
         if self.mode == "review":
             label = self.rounds[0]
-            yield flow.review_step(self, label, self.merge_base, None)
+            yield flow.review_step(self, label, self.merge_base)
             yield flow.validate_step(self, label, flow.review_folder(self, label))
             return
         yield Step("test-commands", "find-tests")
         yield Step("baseline", "run-tests", [("TESTS", self.suite)])
         yield from flow.loop(self, self.rounds, self.check_label, self.merge_base)
 
-    def review_prompt(self, label, base, floor):
+    def review_prompt(self, label, base):
         # A review-only prompt names the target commit, so that a branch that moves during the run
         # changes nothing.
         target = self.target if self.mode == "fix" else self.start
-        prompt = (f"/{self.skill_names.review} {target} {base} {self.prompt_option} "
-                  f"{self.work_dir} --label {label}")
-        if floor:
-            prompt += " --min-sev " + floor
-        return prompt + " --no-fetch"
+        return (f"/{self.skill_names.review} {target} {base} {self.prompt_option} "
+                f"{self.work_dir} --label {label}")
 
     def plan_file(self, ident):
         return "none"
@@ -168,6 +165,7 @@ class Run(flow.Run):
         rounds = [table for table in tables if table[0] != check]
         lines += ["", "### Issues That Need You", ""] + flow.issues_section(rounds)
         if fix:
+            lines += ["", "### Declined Issues", ""] + flow.declined_section(self, tables)
             checked = next((table[1] for table in tables if table[0] == check), None)
             lines += ["", "### Final Check Issues", ""] + flow.final_check_issues(
                 self, self.check_label, f"on `{self.target}`", checked)

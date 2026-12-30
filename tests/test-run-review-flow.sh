@@ -69,11 +69,6 @@ header() {
   grep "^- \*\*$1:\*\*" "$LOG"
 }
 
-# Prints the lines of stdout under the heading "### $1", up to the next heading.
-section() {
-  printf '%s\n' "$stdout" | awk -v heading="### $1" '/^#/ { on = ($0 == heading); next } on'
-}
-
 worktree_count() {
   git -C "$PROJ" worktree list | grep -c ''
 }
@@ -332,6 +327,7 @@ test_prompts_the_childs_tree_and_folder_and_the_probes_log() {
   assert_eq \
     "/code-skillset:deep-review $TARGET $MAIN --base $PROJ/scratch --label feature-x-r1 --no-fetch" \
     "$(prompt_of feature-x-r1-review)"
+  assert_probe_covers_prompts "$(prompt_of feature-x-r1-review)"
   assert_eq "/code-skillset:validate-review $PROJ/scratch/reviews/01-feature-x-r1" "$(key PROMPT)"
 }
 
@@ -632,6 +628,23 @@ test_review_only_batch() {
   if grep -q -x -F 'Nothing was pushed or merged.' <<< "$stdout"; then
     fail "the batch says that nothing was pushed or merged: $stdout"
   fi
+}
+
+# The unchecked-mixed variant holds one confirmed Suggestion and two unchecked Style issues. Its
+# polish child fixes DES-1 and STY-1, and declines STY-2.
+test_polish_pass_counts_unchecked_issues() {
+  new_repo
+  REVIEW_feature_x_r1=unchecked-mixed
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-polish
+  grep -q 'READY: 3' "$LOG" || fail "the gate did not count the unchecked issues: $(cat "$LOG")"
+  rec done
+  assert_status 0
+  assert_eq RESULT=failed "$stdout"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$(section 'Issues That Need You')" None.
 }
 
 test_batch_totals_the_cost_of_every_child_attempt() {
@@ -1166,10 +1179,11 @@ test_fix_sequence_prompts_and_commits() {
     "$(prompt_of feature-x-r1-review)"
   assert_same_commit "$TARGET" "$(base_of feature-x-r2-review)"
   assert_contains "$(prompt_of feature-x-r1-fix)" '--auto --min-sev Major'
+  assert_probe_covers_prompts "$(cut -d ' ' -f 2- "$SANDBOX/prompts")"
   assert_eq "/code-skillset:fix-review --auto --leave-choices $W/reviews/01-feature-x-r1" \
     "$(prompt_of feature-x-r1-polish)"
   assert_ends_with "$(prompt_of feature-x-check-review)" \
-    '--label feature-x-check --min-sev Major --no-fetch'
+    '--label feature-x-check --min-sev Major --focus LOG+SEC+COM+DES --no-fetch'
   assert_same_commit "$(commit_of feature-x-r1-fixes-commit)" "$(base_of feature-x-check-review)"
   assert_eq "$(printf '%s\n' 'feature-x-r1: review fixes' 'feature-x-r2: review fixes' \
     'feature-x-r1: polish fixes' 'feature-x-r2: polish fixes')" \
@@ -1474,4 +1488,205 @@ test_docs_name_both_flows_and_no_old_name_remains() {
   run git -C "$REPO" grep -n -F -e "${slash}lement " -e "${tick}lement\`" -- . ':(exclude)tests/fixtures/'
   assert_eq '' "$stdout"
   assert_status 1
+}
+
+# plan-2026-12-29.md T17: the implement-flow half is in tests/test-implement-flow.sh.
+test_each_review_prompt_holds_its_focus() {
+  new_repo
+  REVIEW_feature_x_r1=major-fixed
+  REVIEW_feature_x_r2=major-fixed
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_prompts
+  drive_to done
+  assert_no_focus feature-x-r1-review
+  assert_focus feature-x-r2-review
+  assert_focus feature-x-r3-review
+  assert_focus feature-x-check-review
+
+  fresh_repo
+  rm "$SANDBOX/prompts"
+  start_run feature/x --work-dir "$W"
+  drive_to done
+  assert_no_focus feature-x-r1-review
+}
+
+test_batch_leaves_out_an_issue_the_user_skipped() {
+  new_repo
+  REVIEW_feature_x_r1=below-major
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-check-review
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$REVIEWS/01-feature-x-r1" STY-1 \
+    status=skipped 'reason=the user will not change it'
+  assert_status 0
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq DES-1 "$(section 'Issues That Need You' | issue_ids)"
+}
+
+# plan-2026-12-29.md T19: the implement-flow half is in tests/test-implement-flow.sh.
+test_undecided_issue_below_major_does_not_stop_the_loop() {
+  new_repo
+  REVIEW_feature_x_r1=undecided
+  start_run feature/x --fix --work-dir "$W"
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_line_starts "$(section 'Issues That Need You')" \
+    '- DES-1 | Suggestion | awaiting-decision | Two ranking helpers'
+}
+
+# plan-2026-12-29.md T20: the implement-flow half is in tests/test-implement-flow.sh.
+test_unchecked_issue_alone_starts_a_polish_step() {
+  new_repo
+  REVIEW_feature_x_r1=unchecked
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-polish
+  assert_contains "$(gate_row feature-x-r1)" 'READY: 1'
+  advance
+  assert_eq 'feature-x-r1-polish ok' "$(rows | grep '^feature-x-r1-polish ')"
+
+  fresh_repo
+  REVIEW_feature_x_r1=unchecked-left
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-polish
+  assert_contains "$(gate_row feature-x-r1)" 'READY: 1'
+  assert_child_fails_twice
+}
+
+# plan-2026-12-29.md T21: the implement-flow half is in tests/test-implement-flow.sh.
+test_declined_major_issue_stops_nothing_and_reaches_the_batch() {
+  new_repo
+  REVIEW_feature_x_r1=declined-major
+  start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-fixes-commit
+
+  # The fixture's Reason line is hand-written, so triage.py writes it again. This happens before the
+  # run completes, because run.py builds the batch at completion and batch only reprints it.
+  local dir=$REVIEWS/01-feature-x-r1
+  rewrite "$dir/fixes.md" sed -e 's/| declined |/| queued |/' -e '/^- Reason: /d'
+  mkdir -p "$dir/returns"
+  printf 'ID: STY-1\nSTATUS: declined\nFILES: none\nTESTS: none\nNEEDS: none\nNOTE: %s\n' \
+    'The project guide asks for this form.' > "$dir/returns/STY-1.txt"
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" ingest "$dir"
+  assert_status 0
+
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_declined 01-feature-x-r1/status.md
+}
+
+# plan-2026-12-29.md T22: the implement-flow half is in tests/test-implement-flow.sh.
+test_batch_without_declined_issues_says_so_only_in_fix_mode() {
+  new_repo
+  start_run feature/x --fix --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq None. "$(section 'Declined Issues' | sed '/^$/d')"
+
+  fresh_repo
+  start_run feature/x --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$stdout" '### Issues That Need You'
+  assert_lacks "$stdout" 'Declined Issues'
+}
+
+# plan-2026-12-29.md T23
+test_review_only_batch_marks_an_unchecked_issue() {
+  new_repo
+  REVIEW_feature_x_r1=unchecked
+  start_run feature/x --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  grep -q -x -F -e '- STY-1 | Style | unchecked | Long function' \
+    <<< "$(section 'Issues That Need You')" ||
+    fail "Issues That Need You lacks the unchecked line of STY-1: $stdout"
+  assert_contains "$(section Reviews)" '1 unchecked'
+}
+
+# plan-2026-12-29.md T24: the tier review of implement-flow is in tests/test-implement-flow.sh.
+test_conflicts_come_first_in_the_batch_the_summary_and_the_status_file() {
+  local dir
+  new_repo
+  REVIEW_feature_x_r1=conflict-order
+  start_run feature/x --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq 'LOG-2 LOG-1' "$(section 'Issues That Need You' | issue_ids)"
+  dir=$REVIEWS/01-feature-x-r1
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" summary "$dir"
+  assert_status 0
+  assert_eq 'LOG-2 LOG-1' \
+    "$(awk 'on { print $1 } /^Needs you:/ { on = 1 }' <<< "$stdout" | paste -s -d ' ' -)"
+  assert_eq 'LOG-2 LOG-1' \
+    "$(sed -n 's/^### \[\([A-Z]*-[0-9]*\)\].*/\1/p' "$dir/status.md" | paste -s -d ' ' -)"
+
+  fresh_repo
+  REVIEW_feature_x_r1=clean
+  REVIEW_feature_x_check=check-order
+  start_run feature/x --fix --work-dir "$W"
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq 'LOG-2 LOG-1' "$(section 'Final Check Issues' | issue_ids)"
+}
+
+# plan-2026-12-29.md T25: the implement-flow half is in tests/test-implement-flow.sh.
+test_kill_between_any_two_commands_keeps_the_polish_of_an_unchecked_issue() {
+  new_repo
+  REVIEW_feature_x_r1=unchecked
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=collect_steps
+  drive_to done
+  mv "$SANDBOX/steps" "$SANDBOX/plain-steps"
+  grep -q '^feature-x-r1-polish ' "$SANDBOX/plain-steps" || fail "the run has no polish step: $(rows)"
+
+  fresh_repo
+  start_run feature/x --fix --work-dir "$W"
+  ON_STEP=resume_and_collect
+  drive_to done
+  assert_eq "$(cat "$SANDBOX/plain-steps")" "$(cat "$SANDBOX/steps")"
+  assert_no_repeated_step
+}
+
+# Prints the description in the front matter of the skill file $1 on one line.
+description_of() {
+  awk '
+    NR == 1 && $0 == "---" { front = 1; next }
+    !front || $0 == "---" { exit }
+    /^[a-z-]+:/ { on = /^description:/ }
+    on { gsub(/[ \t]+/, " "); text = text " " $0 }
+    END { print text }
+  ' "$1"
+}
+
+# plan-2026-12-29.md T27
+test_no_description_promises_that_every_issue_or_focus_is_covered() {
+  local skill_md text rows
+  for skill_md in "$REPO"/skills/*/SKILL.md; do
+    text=$(description_of "$skill_md")
+    assert_contains "$text" description:
+    assert_no_promise "$skill_md" "$text"
+  done
+  rows=$(grep '^| `' "$REPO/README.md") || fail "the README has no skills table"
+  assert_contains "$rows" '`run-review-flow`'
+  assert_no_promise README.md "$rows"
+}
+
+# Fails when the text $2 of the file $1 holds a phrase that the skills do not keep.
+assert_no_promise() {
+  local phrase
+  for phrase in 'every issue' 'each issue' 'six focuses'; do
+    if grep -q -i -F -e "$phrase" <<< "$2"; then
+      fail "$(printf '%s says "%s":\n%s' "$1" "$phrase" "$2")"
+    fi
+  done
 }

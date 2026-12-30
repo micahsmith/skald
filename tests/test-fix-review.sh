@@ -87,7 +87,7 @@ test_first_statuses_interactive() {
 | LOG-3 | Rotation loses lines | Major | — | awaiting-decision | \`c.sh\` | — |
 | DES-1 | Two copies of the retry limit | Suggestion | — | awaiting-decision | \`d.sh\` | — |
 | DES-2 | Config read in two places | Suggestion | — | awaiting-decision | \`e.sh\` | — |
-| STY-1 | Long function | Style | — | awaiting-decision | \`f.sh\` | — |
+| COM-1 | Long function | Style | — | awaiting-decision | \`f.sh\` | — |
 
 <a id=\"sec-1\"></a>
 ### [SEC-1] README turns off certificate checks
@@ -110,8 +110,8 @@ test_first_statuses_interactive() {
 <a id=\"des-2\"></a>
 ### [DES-2] Config read in two places
 
-<a id=\"sty-1\"></a>
-### [STY-1] Long function
+<a id=\"com-1\"></a>
+### [COM-1] Long function
 "
   [ -d "$D/returns" ] || fail "no returns directory"
 }
@@ -125,7 +125,7 @@ LOG-2 queued
 LOG-3 queued
 DES-1 queued
 DES-2 awaiting-decision
-STY-1 awaiting-decision" "$(statuses)"
+COM-1 awaiting-decision" "$(statuses)"
   assert_eq '| DES-1 | Two copies of the retry limit | Suggestion | auto: B | queued | `d.sh` | — |' \
     "$(row DES-1)"
   assert_eq '<a id="des-1"></a>
@@ -157,6 +157,25 @@ test_dash_deviation_reads_as_no() {
   assert_eq queued "$(D=scratch/reviews/02-copy status_of LOG-3)"
 }
 
+test_fix_prints_absolute_spec_and_plan_paths() {
+  validated_fix_report
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "SPEC=$SANDBOX/repo/scratch/spec-2026-12-08.md
+PLAN=none" "$(printf '%s\n' "$stdout" | sed -n 2,3p)"
+}
+
+test_fix_with_a_missing_named_spec_writes_nothing() {
+  validated_fix_report
+  rm scratch/spec-2026-12-08.md
+  local before
+  before=$(snapshot)
+  run triage fix "$D"
+  assert_status 1
+  assert_contains "$stderr" "$SANDBOX/repo/scratch/spec-2026-12-08.md"
+  assert_eq "$before" "$(snapshot)"
+}
+
 test_parts_hold_exactly_the_documented_rows() {
   fix_default
   run triage set "$D" LOG-2 status=blocked reason=x
@@ -173,7 +192,7 @@ Done: 0 fixed, 0 skipped." "$(printf '%s\n' "$stdout" | grep -E '^[A-Z][A-Za-z ]
   assert_eq LOG-3 "$(part Approvals:)"
   assert_eq DES-1 "$(part Choices:)"
   assert_eq "SEC-1 SEC-2 LOG-2" "$(part 'Not Fixed:')"
-  assert_eq "DES-2 STY-1" "$(part Discuss:)"
+  assert_eq "DES-2 COM-1" "$(part Discuss:)"
   assert_eq LOG-1 "$(part Queued:)"
   assert_contains "$stdout" $'\nNot Fixed:\n| SEC-1 | README turns off certificate checks | Blocking | — | rejected | — | — |\n'
 }
@@ -309,6 +328,25 @@ test_stale_row_with_dirty_footprint_gets_partial_note() {
     note: Partial fix may exist."
 }
 
+# Commits link.sh, a symlink to a.sh.
+commit_link() {
+  ln -s a.sh link.sh
+  git add link.sh
+  git commit -q -m link
+}
+
+test_stale_row_edited_through_a_link_gets_partial_note() {
+  write_issues SEC-1
+  commit_link
+  validate_issue SEC-1 link.sh
+  ingest_validations
+  start_free 4
+  echo 'echo partial' >> link.sh
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
+}
+
 test_fix_records_a_leftover_return_before_resetting_stale_rows() {
   fix_default
   run triage start "$D" 4
@@ -424,12 +462,12 @@ test_summary_lists_needs_you_with_severity() {
   fix_default --auto
   run triage summary "$D"
   assert_status 0
-  assert_eq "Verdicts: 0 open, 5 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear
+  assert_eq "Verdicts: 0 open, 5 confirmed, 1 confirmed-alt, 1 rejected, 1 unclear, 0 unchecked
 Statuses: 4 queued, 2 awaiting-decision, 1 rejected, 1 unclear
 Needs you:
-SEC-2 | Major | unclear | Token in logs
 DES-2 | Suggestion | awaiting-decision | Config read in two places
-STY-1 | Style | awaiting-decision | Long function" "$stdout"
+COM-1 | Style | awaiting-decision | Long function
+SEC-2 | Major | unclear | Token in logs" "$stdout"
 }
 
 test_skill_names_the_strings_fix_prints() {
@@ -460,7 +498,7 @@ test_skill_names_the_strings_fix_prints() {
   run triage start "$D" 1
   assert_status 0
   out="$out$stdout"
-  for key in RETURNS= Approvals: Choices: 'Not Fixed:' Discuss: Queued: return: model: files: \
+  for key in RETURNS= SPEC= PLAN= Approvals: Choices: 'Not Fixed:' Discuss: Queued: return: model: files: \
     decision: note: fix: 'No queued rows.' 'No queued unit can start'; do
     assert_contains "$out" "$key"
     assert_contains "$skill" "$key"
@@ -666,6 +704,12 @@ test_needs_with_new_file_queues_the_issue() {
   ingest_blocked_with_needs "a.sh, d.sh"
   assert_contains "$stdout" 'LOG-1: queued, with `d.sh` added to the footprint'
   assert_contains "$(row LOG-1)" '| queued | `a.sh`, `d.sh` | — |'
+}
+
+test_needs_line_list_inside_footprint_is_an_ordinary_block() {
+  ingest_blocked_with_needs "a.sh:5, 9"
+  assert_contains "$stdout" "LOG-1: queued for one retry"
+  assert_contains "$(row LOG-1)" '| queued | `a.sh` |'
 }
 
 # Runs LOG-1 and ingests blocked returns until it is blocked. The second return has TESTS value $1.
@@ -1038,6 +1082,20 @@ test_start_skips_a_unit_that_overlaps_a_unit_chosen_in_the_same_call() {
   assert_contains "$stdout" "Queued: 1"
 }
 
+test_start_never_runs_a_link_and_its_target_together() {
+  write_issues SEC-1 SEC-2 SEC-3
+  commit_link
+  validate_issue SEC-1 link.sh
+  validate_issue SEC-2 a.sh
+  validate_issue SEC-3 b.sh
+  ingest_validations
+  start_free 4
+  assert_starts SEC-1 SEC-3
+  assert_not_started SEC-2
+  start_free 4
+  assert_not_started SEC-2
+}
+
 test_start_stops_at_the_free_count() {
   write_queued_issues SEC-1 SEC-2 SEC-3
   start_free 2
@@ -1304,4 +1362,226 @@ test_skill_states_the_floor() {
     fail "no sentence of fix-review's SKILL.md states the floor for both modes"
   printf '%s\n' "$text" | grep -F 'below the floor' | grep -q -F validated ||
     fail "no sentence of fix-review's SKILL.md says an issue below the floor stays validated"
+}
+
+# Step 5 of fix-review names the rows that a test failure can count against, so that a row whose
+# fixer changed nothing keeps its status and its reason.
+step_5() {
+  sed -n '/^### 5\. Verify$/,/^### 6\. Report$/p' "$REPO/skills/fix-review/SKILL.md" |
+    tr '\n' ' '
+}
+
+test_only_fixed_rows_take_part_in_the_attribution() {
+  assert_contains "$(step_5)" 'Only `fixed` rows take part in the attribution, in both modes.'
+}
+
+test_a_declined_repair_keeps_its_status_when_the_failure_remains() {
+  assert_contains "$(step_5)" 'A row that its repair fixer left `declined` MUST keep that status'
+}
+
+# Writes the declined fixer return of ID $1, with NOTE $2. $3 and $4 replace its STATUS and FILES.
+declined_return() {
+  printf 'ID: %s\nSTATUS: %s\nFILES: %s\nTESTS: none — not run (nothing changed)\nNEEDS: none\nNOTE: %s\n' \
+    "$1" "${3:-declined}" "${4:-none}" "$2" > "$D/returns/$1.txt"
+}
+
+# Builds a review whose only issue is STY-1, and starts its fixer.
+started_style_issue() {
+  queued_style_issues "[STY-1]|Long function|Style"
+  run triage start "$D" 1
+  assert_status 0
+}
+
+# Validates and fixes a review with one style issue per argument, as report_issues takes them.
+queued_style_issues() {
+  review_with_issues "$@"
+  run triage validate "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+}
+
+test_start_joins_unchecked_rows_with_the_same_files() {
+  queued_style_issues "[STY-1]|One|Style|\`a.sh:1\`, \`b.sh:1\`" \
+    "[STY-2]|Two|Style|\`b.sh:2\`, \`a.sh:2\`"
+  start_free 4
+  assert_starts STY-1+STY-2
+  assert_eq in-progress "$(status_of STY-2)"
+  assert_contains "$stdout" "Queued: 0"
+}
+
+test_start_keeps_unchecked_rows_with_different_or_no_files_apart() {
+  queued_style_issues "[STY-1]|One|Style|\`a.sh:1\`" "[STY-2]|Two|Style|\`b.sh:1\`" \
+    "[STY-3]|Three|Style|none" "[STY-4]|Four|Style|none"
+  start_free 4
+  assert_starts STY-1 STY-2
+  assert_eq "$(printf '%s\n' 'UNIT STY-1' 'UNIT STY-2')" "$(printf '%s\n' "$stdout" | grep '^UNIT')"
+  run triage set "$D" STY-1 status=skipped reason=no
+  assert_status 0
+  run triage set "$D" STY-2 status=skipped reason=no
+  assert_status 0
+  start_free 4
+  assert_starts STY-3
+  assert_not_started STY-4
+}
+
+test_start_joins_at_most_ten_unchecked_rows_with_the_same_files() {
+  local n issues=()
+  for n in 1 2 3 4 5 6 7 8 9 10 11 12; do issues+=("[STY-$n]|Title|Style|\`a.sh:$n\`"); done
+  queued_style_issues "${issues[@]}"
+  start_free 4
+  assert_starts STY-1+STY-2+STY-3+STY-4+STY-5+STY-6+STY-7+STY-8+STY-9+STY-10
+  assert_contains "$stdout" "Queued: 2"
+  local id
+  for id in 1 2 3 4 5 6 7 8 9 10; do
+    run triage set "$D" "STY-$id" status=skipped reason=no
+    assert_status 0
+  done
+  start_free 4
+  assert_starts STY-11+STY-12
+}
+
+# plan-2026-12-29.md T7
+test_unchecked_issue_is_queued_in_every_mode_and_a_floor_holds_it_back() {
+  local options
+  for options in '' --auto '--auto --leave-choices' '--min-sev Major'; do
+    review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Major"
+    run triage validate "$D"
+    assert_status 0
+    run triage fix "$D" $options
+    assert_status 0
+    case $options in
+      --min-sev*) assert_eq 'STY-2 queued' "$(statuses)" ;;
+      *) assert_eq "$(printf '%s\n' 'STY-1 queued' 'STY-2 queued')" "$(statuses | sort)" ;;
+    esac
+  done
+}
+
+# plan-2026-12-29.md T8
+test_declined_return_is_recorded_with_its_reason() {
+  local reason='The project guide asks for this form.'
+  started_style_issue
+  assert_contains "$stdout"$'\n' $'\n    verdict: unchecked\n'
+  declined_return STY-1 "$reason"
+  run triage ingest "$D"
+  assert_status 0
+  assert_contains "$stdout" "STY-1: declined. $reason"
+  assert_eq declined "$(status_of STY-1)"
+  assert_contains "$(entry sty-1)"$'\n' $'\n'"- Reason: $reason"$'\n'
+  assert_contains "$(line_of STY-1)" "$reason"
+  run triage summary "$D"
+  assert_status 0
+  assert_contains "$stdout" 'Needs you: none'
+}
+
+# Builds a review with the unchecked STY-1 and the confirmed LOG-1, and starts both fixers.
+started_style_and_confirmed_issues() {
+  review_with_issues "[STY-1]|One|Style" "[LOG-1]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  confirmed LOG-1 mechanical low no b.sh
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  run triage start "$D" 2
+  assert_status 0
+}
+
+# plan-2026-12-29.md T9
+test_declined_is_refused_without_a_reason_or_for_a_confirmed_issue() {
+  started_style_and_confirmed_issues
+  assert_eq in-progress "$(status_of STY-1)"
+  assert_eq in-progress "$(status_of LOG-1)"
+
+  declined_return STY-1 ''
+  run triage ingest "$D" STY-1
+  assert_status 3
+  [ -f "$D/returns/STY-1.txt" ] || fail "the refused return of STY-1 was deleted"
+  assert_eq in-progress "$(status_of STY-1)"
+
+  declined_return LOG-1 'The project guide asks for this form.'
+  run triage ingest "$D" LOG-1
+  assert_status 3
+  [ -f "$D/returns/LOG-1.txt" ] || fail "the refused return of LOG-1 was deleted"
+  assert_eq in-progress "$(status_of LOG-1)"
+
+  local before
+  before=$(snapshot)
+  run triage set "$D" STY-1 status=declined
+  assert_status 1
+  assert_eq "$before" "$(snapshot)"
+}
+
+test_refused_status_names_only_the_statuses_the_row_allows() {
+  started_style_and_confirmed_issues
+
+  declined_return STY-1 'The project guide asks for this form.' done
+  run triage ingest "$D" STY-1
+  assert_status 3
+  assert_contains "$stdout$stderr" 'STY-1: STATUS must be fixed, blocked, or declined.'
+
+  declined_return LOG-1 'The project guide asks for this form.' done
+  run triage ingest "$D" LOG-1
+  assert_status 3
+  assert_contains "$stdout$stderr" 'LOG-1: STATUS must be fixed or blocked.'
+}
+
+test_declined_is_refused_when_files_names_a_path() {
+  started_style_issue
+  declined_return STY-1 'The project guide asks for this form.' declined 'a.sh, b.sh'
+  run triage ingest "$D"
+  assert_status 3
+  assert_contains "$stdout$stderr" '`a.sh`, `b.sh`'
+  [ -f "$D/returns/STY-1.txt" ] || fail "the refused return of STY-1 was deleted"
+  assert_eq in-progress "$(status_of STY-1)"
+}
+
+test_declined_return_after_a_fix_drops_the_record_of_the_fix() {
+  started_style_issue
+  printf 'ID: STY-1\nSTATUS: fixed\nFILES: a.sh\nTESTS: bash t/a.test.sh — passed\nNEEDS: none\nNOTE: Split the function.\n' \
+    > "$D/returns/STY-1.txt"
+  run triage ingest "$D"
+  assert_status 0
+  run triage set "$D" STY-1 status=in-progress
+  assert_status 0
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 0
+  assert_eq "$(printf '%s\n' '<a id="sty-1"></a>' '### [STY-1] Long function' \
+    '- Reason: The project guide asks for this form.')" "$(entry sty-1)"
+}
+
+# plan-2026-12-29.md T10
+test_user_can_override_a_declined_issue() {
+  started_style_issue
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D"
+  assert_status 0
+  assert_eq STY-1 "$(part 'Not Fixed:')"
+
+  local before
+  before=$(snapshot)
+  run triage set "$D" STY-1 status=queued
+  assert_status 1
+  run triage set "$D" STY-1 status=queued decision=
+  assert_status 1
+  assert_eq "$before" "$(snapshot)"
+
+  run triage set "$D" STY-1 status=queued decision=- <<'EOF2'
+User chose to split the function.
+EOF2
+  assert_status 0
+  run triage start "$D" 1
+  assert_status 0
+  assert_contains "$stdout" 'decision: User chose to split the function.'
+  assert_lacks "$stdout" verdict:
+  assert_lacks "$(entry sty-1)" Reason:
+
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 3
+  assert_eq in-progress "$(status_of STY-1)"
 }

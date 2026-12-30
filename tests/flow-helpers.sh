@@ -167,6 +167,43 @@ prompt_of() {
   awk -v step="$1" '$1 == step { sub(/^[^ ]+ /, ""); print; exit }' "$SANDBOX/prompts"
 }
 
+# Prints each text that the probe requires of the skill $1, one per line. The probe names them when
+# it refuses a plugin whose SKILL.md files are empty.
+probe_texts() {
+  local root=$SANDBOX/probe-texts skill
+  if [ ! -d "$root" ]; then
+    mkdir -p "$root/bin"
+    ln -s "$REPO/tests/fixtures/flow/fake-claude" "$root/bin/claude"
+    git init -q "$root/wt"
+    for skill in deep-review validate-review fix-review; do
+      mkdir -p "$root/plugin/skills/$skill"
+      : > "$root/plugin/skills/$skill/SKILL.md"
+    done
+    PATH=$root/bin:$PATH FAKE_PLUGIN_ROOT=$root/plugin \
+      bash "$REPO/skills/implement-flow/scripts/probe.sh" "$root/wt" "$root/wd" \
+      "$root/wd/logs/probe.jsonl" > "$root/reasons" || true
+  fi
+  sed -n "s/^REASON: .*:$1 skill is outdated: its SKILL.md lacks \(.*\), which the run .*/\1/p" \
+    "$root/reasons" | awk '{ gsub(/, /, "\n"); print }'
+}
+
+# Fails unless the probe requires each option of the child prompts $1, one per line, from the skill
+# that the prompt runs.
+assert_probe_covers_prompts() {
+  local prompt skill word seen=0
+  while IFS= read -r prompt; do
+    skill=${prompt%% *}
+    skill=${skill##*[:/]}
+    for word in $prompt; do
+      case $word in --*) ;; *) continue ;; esac
+      seen=1
+      probe_texts "$skill" | grep -q -x -F -e "$word" ||
+        fail "PROBE_TEXTS in shared-scripts/flow.py lacks $word for $skill"
+    done
+  done <<< "$1"
+  [ "$seen" -eq 1 ] || fail "the prompts hold no option: $1"
+}
+
 # Appends "<KIND> <key names>" to $SANDBOX/kind-keys at the first step of each kind that
 # tests/fixtures/flow/keys.txt lists. A key on adjacent lines, such as TESTS, is named once.
 collect_kind_keys() {
@@ -223,4 +260,70 @@ assert_no_step() {
   if awk '{ print $1 }' "$SANDBOX/steps" | grep -q -x -F -e "$1"; then
     fail "$(printf 'the run gave %s:\n%s' "$1" "$(cat "$SANDBOX/steps")")"
   fi
+}
+
+# Prints the lines of stdout under the heading "### $1", up to the next heading.
+section() {
+  printf '%s\n' "$stdout" | awk -v heading="### $1" '/^#/ { on = ($0 == heading); next } on'
+}
+
+# Prints the IDs of the issue lines "- <ID> | ..." on stdin, on one line.
+issue_ids() {
+  sed -n 's/^- \([A-Z]*-[0-9]*\) [|].*/\1/p' | paste -s -d ' ' -
+}
+
+# Prints the row of the gate of label $1 in the log's step table.
+gate_row() {
+  grep "^| $1-gate |" "$LOG" || fail "the log has no row for $1-gate: $(rows)"
+}
+
+# Fails unless the PROMPT that collect_prompts saved for step $1 holds the focus of a later review.
+assert_focus() {
+  assert_contains "$(prompt_of "$1") " ' --focus LOG+SEC+COM+DES '
+}
+
+# Fails when the PROMPT that collect_prompts saved for step $1 holds --focus, or when none is saved.
+assert_no_focus() {
+  local prompt
+  prompt=$(prompt_of "$1")
+  assert_contains "$prompt" deep-review
+  assert_lacks "$prompt" --focus
+}
+
+# Does the work of the child of the current step and records done, twice. Fails unless the check of
+# the child fails each time and the run then stops at that step.
+assert_child_fails_twice() {
+  local step=$STEP attempt
+  for attempt in 1 2; do
+    assert_eq "$step" "$STEP"
+    assert_eq "$attempt" "$(key ATTEMPT)"
+    fake_review
+    rec done
+    assert_status 0
+    assert_eq RESULT=failed "$stdout"
+    next_step
+  done
+  assert_stopped
+  assert_contains "$(key REASON)" "$step"
+}
+
+# Fails unless the batch in stdout names the STY-1 of the declined-major variant in Declined Issues,
+# after a link to the status.md path that ends with $1, and in no other list.
+assert_declined() {
+  local declined
+  declined=$(section 'Declined Issues')
+  assert_contains "$declined" "$1)"
+  grep -q -x -F -e '- STY-1 | Major | Long function | The project guide asks for this form.' \
+    <<< "$declined" || fail "$(printf 'Declined Issues lacks STY-1:\n%s' "$stdout")"
+  assert_eq 1 "$(grep -c '^- STY-1 |' <<< "$stdout")"
+}
+
+# Fails when a step has two ok or empty rows in the log. Each resume adds a resume row and a probe.
+assert_no_repeated_step() {
+  local repeated
+  repeated=$(rows |
+    awk '$1 != "probe" && $1 != "resume" && ($2 == "ok" || $2 == "empty") { print $1 }' |
+    sort |
+    uniq -d)
+  assert_eq '' "$repeated"
 }

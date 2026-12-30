@@ -1,6 +1,6 @@
 ---
 name: fix-review
-description: Applies the validated fixes of a `deep-review` review directory, and records each fix in the directory's `fixes.md`.
+description: Applies the fixes of a validated `deep-review` review directory, and records the results in the directory's `fixes.md`.
 argument-hint: "[--auto] [--leave-choices] [--min-sev <severity>] [review-dir]"
 disable-model-invocation: true
 ---
@@ -38,7 +38,7 @@ Interactive mode is the default. The argument `--auto` selects automatic mode:
 The argument `--min-sev <severity>` sets a floor in interactive mode and in automatic mode alike.
 `<severity>` is `Blocking`, `Major`, `Suggestion`, or `Style`. Both modes pass the floor to every
 `triage.py fix` call, which then adds rows only for the issues at or above the floor. An issue below
-the floor gets no row, and stays `validated` until a run without the floor.
+the floor gets no row, and stays `validated` or `unchecked` until a run without the floor.
 
 ## Vocabulary
 
@@ -51,9 +51,13 @@ Each row of `fixes.md` has one status:
 | `in-progress` | A fixer is working on the issue. |
 | `fixed` | The fix is applied. |
 | `blocked` | No fixer could finish the issue. |
+| `declined` | The fixer of an `unchecked` issue found a reason not to fix it, and changed nothing. |
 | `skipped` | The user chose to leave the issue unfixed. |
-| `rejected` | The validator disproved the issue. No fix is planned. |
+| `rejected` | The validator disproved the issue, or found a reason not to fix it. No fix is planned. |
 | `unclear` | The validator could neither confirm nor disprove the issue. No fix is planned. |
+
+An issue is `unchecked` when `validation.md` shows that verdict. No validator judged the issue, so
+its fixer checks the claim.
 
 A row is deviating when its fix changes something that the spec or the plan states.
 `validation.md` shows `yes` in its Deviates column.
@@ -77,11 +81,12 @@ python3 scripts/triage.py fix <review-dir> [--auto] [--leave-choices] [--min-sev
 ```
 
 `fix` checks that every issue has a verdict and that `HEAD` contains the commit under review. It
-creates `fixes.md`, or adds a row for each validated issue that has none. It records any return
-file that an earlier session left, and returns each `in-progress` row to `queued`. Then it prints
-`RETURNS=<path>`, then the rows of each part that is not empty, under these labels: `Approvals:`,
-`Choices:`, `Not Fixed:`, `Discuss:`, and `Queued:`. A `group:` line under a row names the issues
-that share its root cause.
+creates `fixes.md`, or adds a row for each issue that has none. It records any return file that an
+earlier session left, and returns each `in-progress` row to `queued`. Then it prints
+`RETURNS=<path>`, `SPEC=<path>`, and `PLAN=<path>`, then the rows of each part that is not empty,
+under these labels: `Approvals:`, `Choices:`, `Not Fixed:`, `Discuss:`, and `Queued:`. `SPEC` and
+`PLAN` are absolute paths, or `none`. A `group:` line under a row names the issues that share its
+root cause.
 
 If `fix` exits 1 or 2, report its error and stop. Exit 3 means that it kept a rejected return file
 from an earlier session, and printed its path. Delete that file, because its row is `queued` again.
@@ -104,9 +109,11 @@ the harness can choose one. It reports:
 ### 3. Fix
 
 Start the first fixers now, and keep the pool running through step 4. Run
-`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus the fixers still
-running. `start` joins grouped `queued` rows into units, starts at most `<free>` units that share no
-file with a running unit, sets their rows to `in-progress`, and prints each started unit.
+`python3 scripts/triage.py start <review-dir> <free>`, where `<free>` is the cap in the Rules minus
+the fixers still running. `start` joins grouped `queued` rows into units. It also joins `unchecked`
+`queued` rows that have no decision and the same files, up to 10 rows per unit. It starts at most
+`<free>` units that share no file with a running unit, sets their rows to `in-progress`, and prints
+each started unit.
 
 Start one fixer per printed unit, on the model in its `model:` line. `mid-size` means a mid-size
 model (such as Sonnet) when the harness can choose one. `session default` means your own model.
@@ -114,9 +121,11 @@ Give each fixer:
 
 - The absolute path to [FIXER.md](FIXER.md), which the fixer MUST read first.
 - The absolute path of the review directory.
+- The `SPEC=` and `PLAN=` lines that `fix` printed.
 - The unit's lines as `start` printed them. The `return:` line is the return path, and the `files:`
   lines are the footprint. The `note:`, `first fixer:`, `decision:`, and `fix:` lines of each row
-  tell the fixer what to apply.
+  tell the fixer what to apply. The line `verdict: unchecked` tells the fixer to check the claim,
+  and permits it to decline the issue.
 - The test commands. If test runs cannot happen at once, tell the fixer to run no tests.
 
 When a fixer returns, record its return, then run `start` again for the free slots:
@@ -133,6 +142,8 @@ python3 scripts/triage.py ingest <review-dir> <name>
   gives the unit to a fresh fixer.
 - **`blocked`.** A second fixer also returned `blocked`. In interactive mode, ask the user about it
   after the batch of step 4, as a Not Fixed row.
+- **`declined`.** The fixer changed nothing, for the reason that `ingest` printed. In interactive
+  mode, present the row after the last fixer returns, as a Not Fixed row of step 4.
 
 If `ingest` prints an `ERROR`, it kept the return file. Run that fixer once more, then run `ingest`
 again. If the second return also fails, report the error to the user, and set each row of the unit
@@ -165,16 +176,19 @@ part.
 
    Letter only options that exclude each other. Never letter steps that must all happen. Each option
    states the fix and its trade-off.
-3. **Not Fixed.** Each `rejected`, `unclear`, and `blocked` row, with its reason. The user MAY
+3. **Not Fixed.** Each `rejected`, `unclear`, `blocked`, and `declined` row, with its reason. The
+   `- Reason:` line in `fixes.md` holds the reason of a `blocked` or `declined` row. The user MAY
    override any of them.
 
 Apply each answer with `set`:
 
 - An approved, decided, or overridden row becomes `queued`, with the decision in one sentence. A
   decision that picks an option MUST name its letter, as in `User chose B.`, because the fixer looks
-  the option up by its letter.
-- A `rejected` row that the user does not override stays `rejected`. Run nothing for it.
-- Any other row that the user declines becomes `skipped`, with the user's reason.
+  the option up by its letter. The decision for a `declined` row MUST state the fix in words, as in
+  `User chose to split the function.`, because `validation.md` holds no options for it.
+- A `rejected` or `declined` row that the user does not override keeps its status. Run nothing for
+  it.
+- Any other row that the user chooses to leave unfixed becomes `skipped`, with the user's reason.
 
 ```sh
 python3 scripts/triage.py set <review-dir> LOG-2 status=queued decision=- <<'EOF'
@@ -205,6 +219,9 @@ After the last fixer returns, run the tests yourself:
 If the project has no tests, or no line holds a command in automatic mode, skip this step and state
 that in step 6.
 
+Only `fixed` rows take part in the attribution, in both modes. Report a failure that matches only
+rows with another status to the user, and leave it alone.
+
 In interactive mode, attribute each failure to a row by footprint: match the failing file or test to
 the files in the row's Files Touched in `fixes.md`. In automatic mode, attribute each failing
 command to each row whose `- Tests:` line holds it. Send each failure to one fixer per row, once:
@@ -213,11 +230,14 @@ command to each row whose `- Tests:` line holds it. Send each failure to one fix
 2. Start a fixer on the session default model. Give it the inputs of step 3, with the row's Files
    Touched as the footprint, `<RETURNS>/<ID>.txt` as its return path, and the failing test with its
    output.
-3. When it returns, run `ingest <review-dir> <ID>`.
+3. When it returns, run `ingest <review-dir> <ID>`. In interactive mode, if the row is now
+   `declined`, present it as a Not Fixed row of step 4.
 
-Then run the full suite again, or the same commands in automatic mode. If a failure attributed to
-the row remains, set the row to `blocked`, with the failing test as `reason=-`. A failure that
-matches no footprint may predate the fixes. Report it to the user and leave it alone.
+Then run the full suite again. In automatic mode, instead run the commands that the `- Tests:` lines
+of `fixes.md` hold after the repair fixers return. If a failure attributed to the row remains, set
+the row to `blocked`, with the failing test as `reason=-`. A row that its repair fixer left
+`declined` MUST keep that status: report its failure to the user instead. A failure that matches no
+footprint may predate the fixes. Report it to the user and leave it alone.
 
 ### 6. Report
 

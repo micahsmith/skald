@@ -54,9 +54,18 @@ gives one. Discard anything that is not a finding.
 
 ### 3. Deduplicate
 
-Match each finding against the existing issues by location and claim. For a match, add one bullet to
-the existing issue. Place the bullet after the last reviewer field and any earlier
-`- **Also reported:**` bullet:
+Match each finding against the existing issues by location and claim. Three rules limit a match,
+because a matched finding is validated only as part of the existing issue:
+
+- A finding about anything other than style MUST NOT match an issue whose IDs are all `STY`.
+- A finding that claims wrong behavior or a security or privacy risk MUST match only an issue that
+  holds a `SEC`, `LOG`, `COM`, or `EXT` ID.
+- A design finding MUST NOT match an issue whose IDs are all `PERF` or `STY`.
+
+Treat a finding that these rules keep from matching as unmatched.
+
+For a match, add one bullet to the existing issue. Place the bullet after the last reviewer field
+and any earlier `- **Also reported:**` bullet:
 
 ```markdown
 - **Also reported:** code-review — null `user` on the retry path crashes the handler.

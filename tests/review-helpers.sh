@@ -1,6 +1,9 @@
 # Helpers for the tests of the review skills. A test file that sources this file sets TRIAGE to the
 # path of a triage.py under $REPO.
 
+VALIDATION_TABLE='| ID | Title | Severity | Verdict | Judgment | Risk | Deviates | Footprint |
+| --- | --- | --- | --- | --- | --- | --- | --- |'
+
 triage() {
   python3 "$REPO/$TRIAGE" "$@"
 }
@@ -22,6 +25,21 @@ setup_repo() {
   mkdir -p "$D"
 }
 
+# Sets D and ABS_D to a review directory without a report. The first call builds the repository with
+# setup_repo, and each later call adds the next review directory to it. A directory that has no
+# report.md yet, such as the one that setup_repo makes, is used first.
+new_review_dir() {
+  if [ -d "$SANDBOX/repo" ]; then
+    cd "$SANDBOX/repo"
+    local n=1
+    while printf -v D 'scratch/reviews/%02d-t1' "$n"; [ -e "$D/report.md" ]; do n=$((n + 1)); done
+    ABS_D="$SANDBOX/repo/$D"
+    mkdir -p "$D"
+  else
+    setup_repo
+  fi
+}
+
 # Prints the report header. $TARGET sets the Target sha. $SPEC and $PLAN set the Spec and Plan
 # values, and each defaults to none.
 report_header() {
@@ -29,19 +47,31 @@ report_header() {
     "$TARGET" "$TARGET" "${SPEC:-none}" "${PLAN:-none}"
 }
 
-# Prints one issue. Each argument is "<heading IDs>|<title>|<severity>".
+# Prints one issue per argument. Each argument is "<heading IDs>|<title>|<severity>[|<Location>]".
+# The Location text may span several lines, and defaults to `a.sh:1` in backticks.
 report_issues() {
-  local issue ids title severity
+  local issue ids title severity location
   for issue in "$@"; do
-    IFS='|' read -r ids title severity <<< "$issue"
-    printf '\n### %s %s\n- **Severity:** %s\n- **Confidence:** High\n- **Location:** `a.sh:1`\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n' \
-      "$ids" "$title" "$severity"
+    IFS='|' read -r -d '' ids title severity location < <(printf '%s\0' "$issue")
+    printf '\n### %s %s\n- **Severity:** %s\n- **Confidence:** High\n- **Location:** %s\n\n**Issue Statement:** x\n\n**Proposed Solution:** y\n' \
+      "$ids" "$title" "$severity" "${location:-\`a.sh:1\`}"
   done
 }
 
 # Writes $D/report.md with the header and one issue per argument, as report_issues takes them.
 write_report() {
   { report_header; printf '\n## Summary\n\nText.\n\n## Issues\n'; report_issues "$@"; } > "$D/report.md"
+}
+
+# Builds the next review directory with new_review_dir, and writes its report with one issue per
+# argument, as report_issues takes them. When VALIDATION is set, it holds the rows and the entries
+# of an existing validation.md, without the table header. Sets D and ABS_D. For a report that names
+# a spec, call setup_repo and with_spec first.
+review_with_issues() {
+  new_review_dir
+  write_report "$@"
+  [ -z "${VALIDATION:-}" ] ||
+    printf '%s\n%s\n' "$VALIDATION_TABLE" "$VALIDATION" > "$D/validation.md"
 }
 
 # Creates the spec beside the reviews folder, and names it in the header that write_report writes.
@@ -55,7 +85,7 @@ write_fix_report() {
   write_report "[SEC-1]|README turns off certificate checks|Blocking" "[SEC-2]|Token in logs|Major" \
     "[LOG-1]|Logger drops levels|Major" "[LOG-2]|Log grows without bound|Major" \
     "[LOG-3]|Rotation loses lines|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
-    "[DES-2]|Config read in two places|Suggestion" "[STY-1]|Long function|Style"
+    "[DES-2]|Config read in two places|Suggestion" "[COM-1]|Long function|Style"
 }
 
 # Writes the validator return of ID $1 with verdict $2. Each further argument is one more line.
@@ -96,7 +126,7 @@ validate_fix_report() {
   confirmed DES-1 choice medium no d.sh 'OPTIONS:' '  A. a' '  B. b' 'RECOMMEND: B — r'
   verdict DES-2 confirmed-alt 'JUDGMENT: design' 'RISK: low' 'FOOTPRINT: e.sh' 'DEVIATES: no' \
     'FIX: use z'
-  confirmed STY-1 mechanical low 'yes — spec §2 Goals' f.sh
+  confirmed COM-1 mechanical low 'yes — spec §2 Goals' f.sh
   local id
   for id in "$@"; do rm "$D/returns/$id.txt"; done
   run triage ingest "$D"
@@ -105,20 +135,10 @@ validate_fix_report() {
 
 # Builds a review directory whose report holds SEC-1 (Major), DES-1 (Suggestion), and ODD-1
 # (Critical, an unknown severity that triage.py ranks as Major), and confirms each issue as
-# mechanical with low risk. The directory has no fixes.md. The first call builds the repository with
-# setup_repo, and each later call adds the next review directory to it. Sets D and ABS_D.
+# mechanical with low risk. The directory has no fixes.md. Sets D and ABS_D.
 validated_floor_report() {
-  if [ -d "$SANDBOX/repo" ]; then
-    cd "$SANDBOX/repo"
-    local n=1
-    while printf -v D 'scratch/reviews/%02d-t1' "$n"; [ -e "$D" ]; do n=$((n + 1)); done
-    ABS_D="$SANDBOX/repo/$D"
-    mkdir -p "$D"
-  else
-    setup_repo
-  fi
-  write_report "[SEC-1]|Token in logs|Major" "[DES-1]|Two copies of the retry limit|Suggestion" \
-    "[ODD-1]|Retry count overflows|Critical"
+  review_with_issues "[SEC-1]|Token in logs|Major" \
+    "[DES-1]|Two copies of the retry limit|Suggestion" "[ODD-1]|Retry count overflows|Critical"
   mkdir -p "$D/returns"
   confirmed SEC-1 mechanical low no a.sh
   confirmed DES-1 mechanical low no b.sh

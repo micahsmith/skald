@@ -394,24 +394,33 @@ test_bad_floor_creates_no_review_dir() {
   assert_missing "$W/reviews"
 }
 
-# Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
-# which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
-# because tests must not import flow.
+# Compares flow.py's copies of the severities, the verdicts, and is_design_level with triage.py's.
+# A ready verdict is one for which first_status returns a status other than the verdict. The test
+# imports triage.py and parses flow.py with ast, because tests must not import flow.
 test_rank_and_verdict_copies_agree() {
-  local values names below floor verdicts confirmed
+  local values names below floor
   values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
 import ast, sys, types
 sys.path.insert(0, sys.argv[1])
 import triage
 consts = {}
-for node in ast.parse(open(sys.argv[2]).read()).body:
-    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED", "SHOWN_AS_VERDICT", "NEEDS_USER"):
+tree = ast.parse(open(sys.argv[2]).read())
+for node in tree.body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "READY_VERDICTS", "READY_STATUSES", "SHOWN_AS_VERDICT", "NEEDS_USER"):
         consts[node.targets[0].id] = ast.literal_eval(node.value)
 def row(verdict):
-    return types.SimpleNamespace(cells={"verdict": verdict})
-validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
+    return types.SimpleNamespace(cells={"verdict": verdict, "judgment": "mechanical",
+                                        "risk": "low", "deviates": "no"})
+copy = [n for n in tree.body if getattr(n, "name", "") == "is_design_level"]
+flow = {}
+exec(compile(ast.Module(body=copy, type_ignores=[]), sys.argv[2], "exec"), flow)
+differs = [f"{d}/{j}" for d in ("yes", "no", "—") for j in ("mechanical", "choice", "design", "—")
+           if flow["is_design_level"]({"Deviates": d, "Judgment": j})
+           != triage.is_design_level(types.SimpleNamespace(cells={"deviates": d, "judgment": j}))]
+ready = [v for v in triage.VERDICTS if triage.first_status(row(v), False)[0] != v]
 shown_itself = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == v]
 needs = [s for s in triage.STATUSES + triage.VERDICTS if s != "validated" and triage.needs_you(None, s)]
+print("DIFFERS=" + " ".join(differs))
 print("NAMES=" + " ".join(triage.SEVERITIES))
 print("FLOWSEV=" + " ".join(consts["SEVERITIES"]))
 print("FLOWVERDICTS=" + " ".join(consts["VERDICTS"]))
@@ -422,21 +431,23 @@ print("NEEDSFLOW=" + " ".join(sorted(consts["NEEDS_USER"])))
 print("NEEDSTRIAGE=" + " ".join(sorted(set(needs))))
 print("BELOW=" + " ".join(consts["BELOW_MAJOR"]))
 print("FLOOR=" + consts["LOOP_FLOOR"])
-print("VERDICTS=" + " ".join(validated))
-print("CONFIRMED=" + " ".join(consts["CONFIRMED"]))
+print("READY=" + " ".join(ready))
+print("FLOWREADY=" + " ".join(consts["READY_VERDICTS"]))
+print("READYSHOWN=" + " ".join(dict.fromkeys(triage.shown_status(row(v), None) for v in ready)))
+print("FLOWREADYSHOWN=" + " ".join(consts["READY_STATUSES"]))
 PY
   )
   names=$(sed -n 's/^NAMES=//p' <<< "$values")
   below=$(sed -n 's/^BELOW=//p' <<< "$values")
   floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
-  verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
-  confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
+  assert_eq "$(sed -n 's/^DIFFERS=//p' <<< "$values")" ""
   assert_eq "$(sed -n 's/^FLOWSEV=//p' <<< "$values")" "$names"
   assert_eq "$(sed -n 's/^FLOWVERDICTS=//p' <<< "$values")" "$(sed -n 's/^TRIVERDICTS=//p' <<< "$values")"
   assert_eq "$(sed -n 's/^SHOWN=//p' <<< "$values")" "$(sed -n 's/^SHOWNTRIAGE=//p' <<< "$values")"
   assert_eq "$(sed -n 's/^NEEDSFLOW=//p' <<< "$values")" "$(sed -n 's/^NEEDSTRIAGE=//p' <<< "$values")"
   assert_eq "${names#* $floor }" "$below"
-  assert_eq "$confirmed" "$verdicts"
+  assert_eq "$(sed -n 's/^FLOWREADY=//p' <<< "$values")" "$(sed -n 's/^READY=//p' <<< "$values")"
+  assert_eq "$(sed -n 's/^FLOWREADYSHOWN=//p' <<< "$values")" "$(sed -n 's/^READYSHOWN=//p' <<< "$values")"
   setup_repo
   local severity
   for severity in $names; do
@@ -492,4 +503,94 @@ test_run_folder_changes_neither_numbering_nor_search() {
   run prep --work-dir "$W"
   assert_status 0
   assert_eq "$W/reviews/03-change-spec-flow" "$(value REVIEW_DIR)"
+}
+
+# plan-2026-12-29.md T14
+test_focus_line_names_the_categories_before_the_floor() {
+  setup_repo
+  run prep --work-dir "$W" --focus LOG+DES --min-sev Major
+  assert_status 0
+  assert_eq "$(printf '%s\n' '- **Focus:** LOG, DES' '- **Floor:** Major')" "$(header | tail -n 2)"
+  run prep --work-dir "$W"
+  assert_status 0
+  if header | grep -q '^- \*\*Focus:\*\*'; then
+    fail "$(printf 'the header without --focus has a Focus line:\n%s' "$(header)")"
+  fi
+}
+
+# Runs the prep script with --focus $1, and checks that it stops with one ERROR line that names
+# --focus, and creates no review directory.
+assert_bad_focus() {
+  run prep --work-dir "$W" --focus "$1"
+  [ "$status" -eq 1 ] || fail "--focus '$1' exited $status. stderr: $stderr"
+  local errors
+  errors=$(printf '%s\n' "$stderr" | grep '^ERROR:') || fail "--focus '$1' printed no ERROR line"
+  assert_eq 1 "$(printf '%s\n' "$errors" | wc -l | tr -d ' ')"
+  assert_contains "$errors" --focus
+  [ ! -d "$W/reviews" ] || assert_eq "" "$(ls -A "$W/reviews")"
+}
+
+# plan-2026-12-29.md T15
+test_bad_focus_creates_no_review_dir() {
+  setup_repo
+  local list
+  for list in '' LOG+FOO LOG+LOG LOG+ log; do assert_bad_focus "$list"; done
+}
+
+# added: extends plan-2026-12-29.md T15
+test_focus_with_an_empty_element_or_a_comma_creates_no_review_dir() {
+  setup_repo
+  local list
+  for list in +LOG LOG++DES LOG,DES; do assert_bad_focus "$list"; done
+}
+
+# Compares the prefixes in the Issue Format section of deep-review's SKILL.md with their copies in
+# the argument hint, the prep script, triage.py, flow.py, and merge-review's SKILL.md. triage.py gives an unknown prefix the
+# policy behavior, so a stale key would fail silently. FOCUS in flow.py MUST name every prefix that
+# triage.py does not map to style or performance.
+test_prefix_copies_agree() {
+  local skill_md=$REPO/skills/deep-review/SKILL.md prefixes hint keys prefix focus focused
+  local behavior matched
+  prefixes=$(awk '/^## / { on = $0 == "## Issue Format" } on' "$skill_md" |
+    sed -n 's/^- `\([A-Z]*\)` for .*/\1/p' | sort)
+  [ -n "$prefixes" ] || fail "the Issue Format section of deep-review's SKILL.md lists no prefix"
+  hint=$(sed -n 's/^argument-hint:.*\[--focus \([A-Z+]*\)\].*/\1/p' "$skill_md" | tr + '\n' | sort)
+  assert_eq "$prefixes" "$hint"
+  keys=$(python3 -I -B - "$REPO/skills/validate-review/scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import triage
+print("\n".join(triage.POLICY_OF_PREFIX))
+PY
+  )
+  for prefix in $keys; do
+    assert_line "$prefixes" "$prefix"
+  done
+  focus=$(python3 -I -B - "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "FOCUS":
+        print("\n".join(sorted(ast.literal_eval(node.value).split("+"))))
+PY
+  )
+  focused=$(python3 -I -B - "$REPO/skills/validate-review/scripts" $prefixes <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import triage
+print("\n".join(p for p in sys.argv[2:]
+                if triage.POLICY_OF_PREFIX.get(p) not in ("style", "performance")))
+PY
+  )
+  assert_eq "$focused" "$focus"
+  # EXT is the prefix of merge-review's own issues, so the Issue Format section leaves it out.
+  behavior=$( (grep -v -x -F -e "$keys" <<< "$prefixes"; echo EXT) | sort)
+  matched=$(tr '\n' ' ' < "$REPO/skills/merge-review/SKILL.md" | tr -s ' ' |
+    sed -n 's/.*MUST match only an issue that holds a \([^.]*\) ID\..*/\1/p' |
+    tr -c 'A-Z' '\n' | sed '/^$/d' | sort)
+  assert_eq "$behavior" "$matched"
+  setup_repo
+  for prefix in $prefixes; do
+    run prep --work-dir "$W" --focus "$prefix"
+    assert_status 0
+  done
 }

@@ -614,7 +614,9 @@ test_review_prompts_name_labels_and_bases() {
     label=${labels[$i]}
     prompt=$(prompt_of "$label-review")
     base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
-    assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label $label --no-fetch" \
+    focus=' --focus LOG+SEC+COM+DES'
+    [ "$label" != final-r1 ] || focus=
+    assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label $label$focus --no-fetch" \
       "$prompt"
     assert_same_commit "${bases[$i]}" "$base"
     dir=$WD/reviews/0$((i + 1))-$label
@@ -747,6 +749,8 @@ test_batch_prints_the_final_batch() {
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" '### Child Session Costs'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
+  # plan-2026-12-29.md T22: the run-review-flow runs are in tests/test-run-review-flow.sh.
+  assert_eq None. "$(section 'Declined Issues' | sed '/^$/d')"
 }
 
 test_batch_refuses_an_unfinished_run() {
@@ -766,6 +770,9 @@ test_review_variants_match_their_summaries() {
   assert_contains "$stdout" 'Needs you: none'
   variant_summary below-major
   assert_eq "$(printf '%s\n' 'DES-1 | Suggestion | awaiting-decision' 'STY-1 | Style | blocked')" \
+    "$(needs_you)"
+  variant_summary below-major-unsettled
+  assert_eq "$(printf '%s\n' 'LOG-1 | Suggestion | blocked' 'LOG-2 | Suggestion | unclear')" \
     "$(needs_you)"
   variant_summary queued
   assert_contains "$(grep '^Statuses:' <<< "$stdout")" '1 queued'
@@ -1197,11 +1204,18 @@ test_gate_stops_on_a_queued_row() {
   assert_contains "$(key REASON)" queued
 }
 
-test_gate_passes_below_major() {
+test_earlier_tier_gate_passes_blocked_and_unclear_below_major() {
   new_run
-  REVIEW_t1_tier=below-major
+  REVIEW_t1_tier=below-major-unsettled
   drive_to t2-U3
-  assert_eq 't1-tier-gate ok' "$(rows | grep '^t1-tier-gate ')"
+  assert_row 't1-tier-gate ok'
+}
+
+test_last_tier_gate_passes_below_major() {
+  new_run
+  REVIEW_t2_tier=below-major
+  drive_to suite
+  assert_eq 't2-tier-gate ok' "$(rows | grep '^t2-tier-gate ')"
 }
 
 # Records blocked for t1-U2, and checks the stop that follows.
@@ -1703,7 +1717,7 @@ test_round_2_base_is_round_1_head() {
   drive_to final-r2-review
   prompt=$(key PROMPT)
   base=$(printf '%s\n' "$prompt" | awk '{ print $3 }')
-  assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --no-fetch" \
+  assert_eq "/code-skillset:deep-review feature/wordstats $base --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-r2 --focus LOG+SEC+COM+DES --no-fetch" \
     "$prompt"
   assert_eq 'suite-commit empty' "$(rows | grep '^suite-commit ')"
   assert_same_commit "$(commit_of t2-tier-fixes-commit)" "$base"
@@ -1740,7 +1754,7 @@ test_loop_ends_without_a_fixed_major_row() {
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
 }
 
 test_loop_end_ignores_later_fixes_md_changes() {
@@ -1764,6 +1778,7 @@ three_rounds() {
 
 # plan-2026-12-15.md T21
 test_loop_ends_after_round_3() {
+  local label
   three_rounds
   assert_eq "$(printf 'final-%s-review\n' r1 r2 r3 check)" \
     "$(awk '$1 ~ /^final-.*-review$/ { print $1 }' "$SANDBOX/steps")"
@@ -1776,11 +1791,11 @@ test_loop_ends_after_round_3() {
   assert_no_polish
   assert_eq "$(printf '%s\n' final-suite final-suite-commit final-check-review final-check-validate \
     done)" "$(steps_after final-r3-fixes-commit)"
-}
-
-# Prints the lines of the batch section "Final Check Issues" in stdout, after its heading.
-final_check_issues() {
-  awk '$0 == "### Final Check Issues" { on = 1; next } on && /^### / { exit } on' <<< "$stdout"
+  # plan-2026-12-29.md T17: the run-review-flow runs are in tests/test-run-review-flow.sh.
+  for label in t1-tier t2-tier final-r2 final-r3 final-check; do
+    assert_focus "$label-review"
+  done
+  assert_no_focus final-r1-review
 }
 
 test_round_3_commits_reach_the_final_check() {
@@ -1790,7 +1805,7 @@ test_round_3_commits_reach_the_final_check() {
   run_py batch "$LOG"
   assert_status 0
   assert_eq '' "$(uncovered_lines)"
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
 }
 
 test_final_suite_commit_reaches_the_final_check() {
@@ -1815,7 +1830,7 @@ test_final_suite_commit_reaches_the_final_check() {
 
 test_batch_holds_every_item() {
   new_run
-  REVIEW_t1_tier=below-major
+  REVIEW_t2_tier=below-major
   drive_to t1-tests
   rec red 'TESTS: python3 -m unittest tests.t1'
   assert_status 0
@@ -1831,7 +1846,7 @@ test_batch_holds_every_item() {
   for sha in $(git rev-list "$START..feature/wordstats"); do
     assert_word "$stdout" "$(git rev-parse --short "$sha")"
   done
-  status_md=reviews/01-t1-tier/status.md
+  status_md=reviews/02-t2-tier/status.md
   assert_contains "$stdout" "$status_md"
   under=$(awk -v link="$status_md" 'index($0, link) { on = 1; next } on && /^(#|\[)/ { exit } on' \
     <<< "$stdout")
@@ -1849,7 +1864,7 @@ test_batch_holds_every_item() {
   assert_contains "$t5" 'The output matches the output that the section shows.'
   agents=$(grep -F 'agent-tests/T3.md' <<< "$stdout") || fail "no line links agent-tests/T3.md"
   assert_word "$agents" 1
-  assert_eq None. "$(final_check_issues | grep -v '^$')"
+  assert_eq None. "$(section 'Final Check Issues' | grep -v '^$')"
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
 }
@@ -2034,6 +2049,7 @@ test_loop_prompts_carry_the_floors() {
   polish_variants
   ON_STEP=collect_prompts
   drive_to done
+  assert_probe_covers_prompts "$(cut -d ' ' -f 2- "$SANDBOX/prompts")"
   r1=$WD/$R1_DIR
   assert_eq "/code-skillset:fix-review --auto --min-sev Major $r1" "$(prompt_of final-r1-fix)"
   assert_eq "/code-skillset:fix-review --auto --leave-choices $r1" "$(prompt_of final-r1-polish)"
@@ -2045,7 +2061,7 @@ test_loop_prompts_carry_the_floors() {
     esac
   done
   h=$(base_of final-check-review)
-  assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --no-fetch" \
+  assert_eq "/code-skillset:deep-review feature/wordstats $h --work-dir $WD --spec $WD/spec-2026-12-08.md --plan $WD/plan-2026-12-09.md --label final-check --min-sev Major --focus LOG+SEC+COM+DES --no-fetch" \
     "$(prompt_of final-check-review)"
   assert_same_commit "$(commit_of final-r1-fixes-commit)" "$h"
   # added: extends plan-2026-12-15.md T19, with round 2's fix and polish prompts.
@@ -2196,7 +2212,7 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_eq '' "$(rows | awk '$2 == "stop"')"
   run_py batch "$LOG"
   assert_status 0
-  issues=$(final_check_issues)
+  issues=$(section 'Final Check Issues')
   assert_contains "$issues" reviews/04-final-check/status.md
   awk 'index($0, "- SEC-1 | Major | confirmed |") == 1 { found = 1 } END { exit !found }' <<< "$issues" ||
     fail "$(printf 'no line starts with - SEC-1 | Major | confirmed |:\n%s' "$issues")"
@@ -2205,13 +2221,22 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_eq '' "$(uncovered_lines)"
 }
 
-test_final_check_unclear_major_issue_reaches_the_batch() {
+# FOCUS in shared-scripts/flow.py keeps style out of the final check, so the test adds the unchecked
+# issue to validation.md by hand.
+test_final_check_unclear_and_unchecked_major_issues_reach_the_batch() {
   new_run
   REVIEW_final_check=check-unclear
+  drive_to final-check-validate
+  advance
+  rewrite "$WD/reviews/04-final-check/validation.md" awk '
+    { print }
+    /^[|] SEC-1 / { print "| STY-1 | Misleading name | Major | unchecked | — | — | — | — |" }
+  '
   drive_to done
   run_py batch "$LOG"
   assert_status 0
-  assert_contains "$(final_check_issues)" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
+  assert_contains "$(section 'Final Check Issues')" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
+  assert_contains "$(section 'Final Check Issues')" '- STY-1 | Major | unchecked | Misleading name'
 }
 
 # plan-2026-12-15.md T31
@@ -2234,4 +2259,125 @@ test_shared_step_kinds_print_the_keys_of_the_fixture() {
   assert_eq t1-tier-tests-triage "$STEP"
   collect_kind_keys
   assert_kind_keys
+}
+
+# Drives a run whose t1-tier review is the undecided variant to its stop at the gate of t1-tier.
+undecided_tier_stop() {
+  REVIEW_t1_tier=undecided
+  drive_to t1-tier-fixes-commit
+  advance
+  next_step
+  assert_stopped
+}
+
+# Skips DES-1 of the t1-tier review, as a user who decides it does.
+decide_tier_1() {
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" set "$WD/reviews/01-t1-tier" DES-1 \
+    status=skipped 'reason=the user accepts the helpers'
+  assert_status 0
+}
+
+# plan-2026-12-29.md T18
+test_undecided_issue_stops_every_tier_but_the_last() {
+  local below
+  new_run
+  REVIEW_t2_tier=undecided
+  undecided_tier_stop
+  assert_contains "$(key REASON)" 't1-tier gate'
+  assert_contains "$(key REASON)" 'DES-1 (Suggestion, awaiting-decision)'
+  resume_run
+  next_step
+  assert_stopped
+  assert_contains "$(key REASON)" 'DES-1 (Suggestion, awaiting-decision)'
+  assert_eq 2 "$(rows | grep -c -x 't1-tier-gate stop')"
+  decide_tier_1
+  resume_run
+  drive_to t2-U3
+  assert_row 't1-tier-gate ok'
+  drive_to done
+  assert_eq 't2-tier-gate ok' "$(rows | grep '^t2-tier-gate ')"
+  run_py batch "$LOG"
+  assert_status 0
+  below=$(section 'Review Rows Below Major')
+  assert_contains "$below" reviews/02-t2-tier/status.md
+  assert_contains "$below" '- DES-1 | Suggestion | awaiting-decision | Two ranking helpers'
+  assert_eq DES-1 "$(issue_ids <<< "$below")"
+}
+
+# plan-2026-12-29.md T19: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_undecided_issue_below_major_does_not_stop_the_loop() {
+  new_run
+  REVIEW_final_r1=undecided
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_contains "$(section 'Review Rows Below Major')" \
+    '- DES-1 | Suggestion | awaiting-decision | Two ranking helpers'
+}
+
+# Removes the repository of new_run, then calls new_run.
+fresh_run() {
+  cd "$SANDBOX"
+  rm -rf "$SANDBOX/proj"
+  new_run
+}
+
+# plan-2026-12-29.md T20: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_unchecked_issue_alone_starts_a_polish_step() {
+  new_run
+  REVIEW_final_r1=unchecked
+  drive_to final-r1-polish
+  assert_contains "$(gate_row final-r1)" 'READY: 1'
+  advance
+  assert_eq 'final-r1-polish ok' "$(rows | grep '^final-r1-polish ')"
+
+  fresh_run
+  REVIEW_final_r1=unchecked-left
+  drive_to final-r1-polish
+  assert_contains "$(gate_row final-r1)" 'READY: 1'
+  assert_child_fails_twice
+}
+
+# plan-2026-12-29.md T21: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_declined_major_issue_stops_nothing_and_reaches_the_batch() {
+  new_run
+  REVIEW_final_r1=declined-major
+  drive_to done
+  assert_eq '' "$(rows | awk '$2 == "stop"')"
+  run_py batch "$LOG"
+  assert_status 0
+  assert_declined "$R1_DIR/status.md"
+}
+
+# plan-2026-12-29.md T24: the run-review-flow runs are in tests/test-run-review-flow.sh.
+test_design_issues_come_first_below_major() {
+  new_run
+  REVIEW_t2_tier=below-major-order
+  drive_to done
+  run_py batch "$LOG"
+  assert_status 0
+  assert_eq 'DES-1 LOG-1' "$(section 'Review Rows Below Major' | issue_ids)"
+}
+
+# plan-2026-12-29.md T25: the run-review-flow half is in tests/test-run-review-flow.sh.
+test_kill_between_any_two_commands_with_a_tier_stop_and_an_unchecked_issue() {
+  new_run
+  REVIEW_final_r1=unchecked
+  ON_STEP=collect_steps
+  undecided_tier_stop
+  decide_tier_1
+  resume_run
+  drive_to done
+  mv "$SANDBOX/steps" "$SANDBOX/plain-steps"
+  grep -q '^final-r1-polish ' "$SANDBOX/plain-steps" || fail "the run has no polish step: $(rows)"
+
+  fresh_run
+  ON_STEP=resume_and_collect
+  undecided_tier_stop
+  decide_tier_1
+  resume_run
+  drive_to done
+  assert_eq "$(cat "$SANDBOX/plain-steps")" "$(cat "$SANDBOX/steps")"
+  assert_no_repeated_step
 }

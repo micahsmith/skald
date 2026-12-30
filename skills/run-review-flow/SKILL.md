@@ -1,6 +1,6 @@
 ---
 name: run-review-flow
-description: Reviews a branch and validates every issue in child sessions. With `--fix`, it also fixes the issues, reviews the fixes, and commits them to the branch. Resumes a stopped or interrupted run.
+description: Reviews a branch and validates its issues, except style issues, in child sessions. With `--fix`, it also fixes the issues, reviews the fixes, and commits them to the branch. Resumes a stopped or interrupted run.
 argument-hint: "[target] [base] [--fix] [--work-dir <dir>] [--fetch]"
 disable-model-invocation: true
 ---

@@ -233,19 +233,19 @@ test_validated_choice_needs_you_and_low_mechanical_does_not() {
 
 test_parts_sort_by_severity_then_id() {
   setup_repo
-  write_report "[STY-1]|Long function|Style" "[LOG-10]|Ten|Major" "[SEC-1]|One|Blocking" \
+  write_report "[COM-1]|Long function|Style" "[LOG-10]|Ten|Major" "[SEC-1]|One|Blocking" \
     "[LOG-2]|Two|Major" "[ODD-1]|Odd|Critical"
   run triage validate "$D"
   assert_status 0
   render
-  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'All other issues')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 COM-1" "$(part_ids 'All other issues')"
   assert_eq None. "$(part_ids 'Needs you')"
   assert_eq 'Blocking · **open**' "$(line_of SEC-1)"
   local id
-  for id in STY-1 LOG-10 SEC-1 LOG-2 ODD-1; do verdict "$id" unclear; done
+  for id in COM-1 LOG-10 SEC-1 LOG-2 ODD-1; do verdict "$id" unclear; done
   run triage ingest "$D"
   assert_status 0
-  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 STY-1" "$(part_ids 'Needs you')"
+  assert_eq "SEC-1 LOG-2 LOG-10 ODD-1 COM-1" "$(part_ids 'Needs you')"
   assert_eq None. "$(part_ids 'All other issues')"
 }
 
@@ -269,8 +269,8 @@ EOF
     "$(line_of LOG-3)"
   assert_eq 'Suggestion · confirmed-alt · design · **awaiting-decision** — needs a decision: design · [validation](validation.md#des-2) · [fixes](fixes.md#des-2)' \
     "$(line_of DES-2)"
-  assert_eq 'Style · confirmed · mechanical · deviates · **awaiting-decision** — needs a decision: deviates · [validation](validation.md#sty-1) · [fixes](fixes.md#sty-1)' \
-    "$(line_of STY-1)"
+  assert_eq 'Style · confirmed · mechanical · deviates · **awaiting-decision** — needs a decision: deviates · [validation](validation.md#com-1) · [fixes](fixes.md#com-1)' \
+    "$(line_of COM-1)"
   assert_eq 'Blocking · rejected · **rejected** — reason: guarded at a.sh:3 · [validation](validation.md#sec-1) · [fixes](fixes.md#sec-1)' \
     "$(line_of SEC-1)"
   assert_eq 'Major · unclear · **unclear** — reason: r · [validation](validation.md#sec-2) · [fixes](fixes.md#sec-2)' \
@@ -365,4 +365,45 @@ test_search_block_is_in_three_skills() {
     assert_eq "$(printf '%s\n%s' '<!-- shared: find-review-dir -->' '<!-- end shared -->')" \
       "$(grep -A 1 -xF '<!-- shared: find-review-dir -->' "$REPO/skills/$name/SKILL.md")"
   done
+}
+
+# plan-2026-12-29.md T11
+test_unchecked_issue_shows_its_own_status() {
+  review_with_issues "[STY-1]|One|Style" "[STY-2]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  run triage fix "$D" --auto --min-sev Major
+  assert_status 0
+  run triage summary "$D"
+  assert_status 0
+  local counts verdicts
+  counts=$(printf '%s\n' "$stdout" | grep '^Statuses:')
+  verdicts=$(printf '%s\n' "$stdout" | grep '^Verdicts:')
+  assert_contains "$counts" '1 queued'
+  assert_contains "$counts" '1 unchecked'
+  assert_lacks "$counts" validated
+  case $verdicts in *' 2 unchecked') ;; *) fail "the Verdicts line ends otherwise: $verdicts" ;; esac
+  assert_contains "$(line_of STY-1)" '**unchecked**'
+  assert_word "$(part_ids 'All other issues')" STY-1
+}
+
+# plan-2026-12-29.md T12
+test_issues_that_conflict_with_the_spec_or_plan_come_first() {
+  setup_repo
+  with_spec
+  review_with_issues "[LOG-1]|One|Major" "[LOG-2]|Two|Suggestion" "[DES-1]|Three|Style"
+  run triage validate "$D"
+  assert_status 0
+  verdict LOG-1 unclear
+  confirmed LOG-2 mechanical low 'yes — spec §2 Goals' b.sh
+  confirmed DES-1 design low no c.sh
+  run triage ingest "$D"
+  assert_status 0
+  run triage fix "$D" --auto
+  assert_status 0
+  run triage summary "$D"
+  assert_status 0
+  assert_eq "$(printf '%s\n' LOG-2 DES-1 LOG-1)" \
+    "$(printf '%s\n' "$stdout" | awk 'on { print $1 } /^Needs you:/ { on = 1 }')"
+  assert_eq 'LOG-2 DES-1 LOG-1' "$(part_ids 'Needs you')"
 }
