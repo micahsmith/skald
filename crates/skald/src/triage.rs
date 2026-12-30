@@ -14,6 +14,7 @@ use crate::paths;
 use crate::text::number;
 use document::{Document, Return};
 use fixes::{Change, Fixes, NoteMode};
+pub use format::split_cells;
 use format::{die, flat, sort_key};
 use report::Report;
 use status::{STATUSES, first_id, is_design_level, needs_you, policy, render_status, shown_status};
