@@ -7,7 +7,12 @@ set -uo pipefail
 #   tests/lib.sh loaded. $REPO names the repository root. The script exits 0 only when at least one
 #   test ran and every test passed.
 #   With SKALD_BIN set to a skald binary, the tests run that binary in place of the Python scripts
-#   that it ports, through tests/skald-shim/python3.
+#   that it ports, through tests/skald-shim/python3. That run skips the tests in $PYTHON_ONLY.
+
+# These tests check the scripts' Python syntax and their guard against an old python3.
+PYTHON_ONLY='old_python_exits_2
+run_script_and_shared_module_parse_as_python_3_8_and_refuse_3_10
+run_script_parses_as_python_3_8_and_refuses_3_10'
 
 # A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
 unset CDPATH
@@ -66,6 +71,10 @@ for file in "$@"; do
   names=$(printf '%s\n' "$listing" | awk '$1 == "declare" && $3 ~ /^test_/ { print substr($3, 6) }')
 
   for name in $names; do
+    if [ -n "${SKALD_BIN:-}" ] && grep -qxF -- "$name" <<< "$PYTHON_ONLY"; then
+      printf 'skip %s %s\n' "$file" "$name"
+      continue
+    fi
     sandbox=$(mktemp -d "${TMPDIR:-/tmp}/skald-test.XXXXXX") || exit 1
     output=$(run_test "$sandbox" "$path" "$name" 2>&1)
     status=$?
