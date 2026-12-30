@@ -33,8 +33,9 @@ ATTEMPTS = 2
 SEVERITIES = ("Blocking", "Major", "Suggestion", "Style")
 BELOW_MAJOR = ("Suggestion", "Style")
 LOOP_FLOOR = "Major"
-# The --focus value of every review but the first round of the loop and the one review of
-# review-only mode. Style and performance are reviewed only there, over the whole branch.
+# The --focus value of every review except two: the first round of the loop, and the one review of
+# review-only mode. Those two reviews cover the whole branch, and only they review style and
+# performance.
 FOCUS = "LOG+SEC+COM+DES"
 
 
@@ -502,7 +503,7 @@ def loop(run, labels, check_label, base):
         yield validate_step(run, check_label, review_folder(run, check_label))
 
 
-def checkpoint(run, label, base, floor=None, focus=None, stop_undecided=False):
+def checkpoint(run, label, base, floor=None, *, focus, stop_undecided=False):
     """Yields the steps of the checkpoint of label, whose review starts at base and has focus, a
     --focus list or None. Its fix child adds no fixes.md row for an issue below floor, a severity or
     None. With stop_undecided, its gate also stops for an awaiting-decision issue of any severity.
@@ -796,11 +797,12 @@ def declined_section(run):
     lines = []
     for review in recorded_reviews(run):
         folder = os.path.join(run.log_dir, review)
-        reasons = fix_reasons(folder)
-        issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Title')} | "
-                  f"{reasons.get(first_id(row), '—')}"
-                  for row in review_table(folder, "fixes.md") if row.get("Status") == "declined"]
-        if issues:
+        declined = [row for row in review_table(folder, "fixes.md")
+                    if row.get("Status") == "declined"]
+        if declined:
+            reasons = fix_reasons(folder)
+            issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Title')} | "
+                      f"{reasons.get(first_id(row), '—')}" for row in declined]
             lines += status_link(review) + issues + [""]
     return lines[:-1] or ["None."]
 
@@ -860,10 +862,11 @@ def costs_section(run):
 
 
 def final_check_issues(run, label, where, rows=None):
-    """Returns the lines of the batch section "Final Check Issues", after its heading: the confirmed
-    and unclear issues at Major or above of the review directory of label, those that pass
-    is_design_level first, and the command that fixes them, which ends with where. rows, when given,
-    are the validation rows of that review and spare the read of its validation.md."""
+    """Returns the lines of the batch section "Final Check Issues", after its heading: the
+    confirmed, unclear, and unchecked issues at Major or above of the review directory of label,
+    those that pass is_design_level first, and the command that fixes them, which ends with where.
+    rows, when given, are the validation rows of that review and spare the read of its
+    validation.md."""
     review = run.newest_ok(label + "-review").value("REVIEW")
     if not review:
         return ["None."]
@@ -873,7 +876,7 @@ def final_check_issues(run, label, where, rows=None):
     issues = [f"- {row.get('ID')} | {row.get('Severity')} | {row.get('Verdict')} | "
               f"{row.get('Title')}"
               for row in sorted(rows, key=lambda row: not is_design_level(row))
-              if row.get("Verdict") in CONFIRMED + ("unclear",)
+              if row.get("Verdict") in CONFIRMED + ("unclear", "unchecked")
               and row.get("Severity") not in BELOW_MAJOR]
     if not issues:
         return ["None."]

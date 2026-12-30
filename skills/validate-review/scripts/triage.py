@@ -609,7 +609,8 @@ def may_decline(row, validation):
 
 def is_design_level(row):
     """Returns whether the fix of validation row `row` departs from the spec or the plan, or is a
-    design decision."""
+    design decision. is_design_level in shared-scripts/flow.py copies this rule, so the two copies
+    MUST change together."""
     return row is not None and (
         row.cells["deviates"] == "yes" or row.cells["judgment"] == "design")
 
@@ -957,6 +958,7 @@ class Fixes(Table):
                 [f"- Changed: {files or 'none'}", f"- Tests: {tests}", f"- Note: {note}"])
             print(f"{id_}: fixed")
         elif status == "declined":
+            self.entries[row.anchor()] = [row.heading()]
             self.set_status(row, "declined", note)
             print(f"{id_}: declined. {note}")
         elif added:

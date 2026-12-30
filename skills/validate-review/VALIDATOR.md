@@ -12,8 +12,8 @@ The policy is `behavior`, `design`, or `performance`. It decides how you judge t
 ## Rules
 
 - You MUST leave the working tree exactly as you found it, apart from your return file. You
-  MUST NOT edit any existing file. The other file you MAY create is a temporary test, and only when
-  your policy is `behavior` (see "Temporary Test").
+  MUST NOT edit any existing file. The other file you MAY create is a temporary test, when
+  "Temporary Test" permits one.
 - You MUST NOT put code in your return, because the coordinator holds no code. Name the evidence
   instead: the file and line of each guard, caller, or check, the name of each test, and the result
   of each run.
@@ -83,7 +83,7 @@ MUST then hold each of those fixes.
 
 ## Performance
 
-You judge all the performance issues of the review. Give each issue its own verdict.
+You judge all the performance issues of the review.
 
 First, check that the claim is true: the code does the work that the issue describes. Then, when you
 weigh the proposed solution, decide whether the issue is worth fixing. It is worth fixing when at
@@ -129,7 +129,7 @@ Follow these rules for the test:
 | --- | --- |
 | `confirmed` | The issue is real and the proposed solution is sound. |
 | `confirmed-alt` | The issue is real, but another fix is better than the proposed solution. |
-| `rejected` | You found evidence that the issue is false, already fixed, accepted by the spec or the plan, or not worth fixing. "Design" and "Performance" limit these reasons. |
+| `rejected` | You found evidence that the issue is false or already fixed. For `design`, also when the spec or the plan accepts the exact structure. For `performance`, also when the issue is not worth fixing. |
 | `unclear` | You could neither confirm nor disprove the issue. State what is missing. |
 
 Choose `rejected` only with evidence. A guard you have read is evidence, and so is the result of a

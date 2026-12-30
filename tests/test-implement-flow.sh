@@ -749,6 +749,8 @@ test_batch_prints_the_final_batch() {
   assert_contains "$stdout" 'final-suite: ok'
   assert_contains "$stdout" '### Child Session Costs'
   assert_contains "$stdout" 'Nothing was pushed or merged.'
+  # plan-2026-12-29.md T22: the run-review-flow runs are in tests/test-run-review-flow.sh.
+  assert_eq None. "$(section 'Declined Issues' | sed '/^$/d')"
 }
 
 test_batch_refuses_an_unfinished_run() {
@@ -768,6 +770,9 @@ test_review_variants_match_their_summaries() {
   assert_contains "$stdout" 'Needs you: none'
   variant_summary below-major
   assert_eq "$(printf '%s\n' 'DES-1 | Suggestion | awaiting-decision' 'STY-1 | Style | blocked')" \
+    "$(needs_you)"
+  variant_summary below-major-unsettled
+  assert_eq "$(printf '%s\n' 'LOG-1 | Suggestion | blocked' 'LOG-2 | Suggestion | unclear')" \
     "$(needs_you)"
   variant_summary queued
   assert_contains "$(grep '^Statuses:' <<< "$stdout")" '1 queued'
@@ -1197,6 +1202,13 @@ test_gate_stops_on_a_queued_row() {
   next_step
   assert_stopped
   assert_contains "$(key REASON)" queued
+}
+
+test_earlier_tier_gate_passes_blocked_and_unclear_below_major() {
+  new_run
+  REVIEW_t1_tier=below-major-unsettled
+  drive_to t2-U3
+  assert_row 't1-tier-gate ok'
 }
 
 test_last_tier_gate_passes_below_major() {
@@ -1766,6 +1778,7 @@ three_rounds() {
 
 # plan-2026-12-15.md T21
 test_loop_ends_after_round_3() {
+  local label
   three_rounds
   assert_eq "$(printf 'final-%s-review\n' r1 r2 r3 check)" \
     "$(awk '$1 ~ /^final-.*-review$/ { print $1 }' "$SANDBOX/steps")"
@@ -1778,6 +1791,11 @@ test_loop_ends_after_round_3() {
   assert_no_polish
   assert_eq "$(printf '%s\n' final-suite final-suite-commit final-check-review final-check-validate \
     done)" "$(steps_after final-r3-fixes-commit)"
+  # plan-2026-12-29.md T17: the run-review-flow runs are in tests/test-run-review-flow.sh.
+  for label in t1-tier t2-tier final-r2 final-r3 final-check; do
+    assert_focus "$label-review"
+  done
+  assert_no_focus final-r1-review
 }
 
 # Prints the lines of the batch section "Final Check Issues" in stdout, after its heading.
@@ -2207,13 +2225,22 @@ test_final_check_major_issue_reaches_the_batch_and_stops_nothing() {
   assert_eq '' "$(uncovered_lines)"
 }
 
-test_final_check_unclear_major_issue_reaches_the_batch() {
+# FOCUS in shared-scripts/flow.py keeps style out of the final check, so the test adds the unchecked
+# issue to validation.md by hand.
+test_final_check_unclear_and_unchecked_major_issues_reach_the_batch() {
   new_run
   REVIEW_final_check=check-unclear
+  drive_to final-check-validate
+  advance
+  rewrite "$WD/reviews/04-final-check/validation.md" awk '
+    { print }
+    /^[|] SEC-1 / { print "| STY-1 | Misleading name | Major | unchecked | — | — | — | — |" }
+  '
   drive_to done
   run_py batch "$LOG"
   assert_status 0
   assert_contains "$(final_check_issues)" '- SEC-1 | Major | unclear | grep pattern `a\\|b` is GNU-only'
+  assert_contains "$(final_check_issues)" '- STY-1 | Major | unchecked | Misleading name'
 }
 
 # plan-2026-12-15.md T31
@@ -2236,20 +2263,6 @@ test_shared_step_kinds_print_the_keys_of_the_fixture() {
   assert_eq t1-tier-tests-triage "$STEP"
   collect_kind_keys
   assert_kind_keys
-}
-
-# plan-2026-12-29.md T17: the run-review-flow runs are in tests/test-run-review-flow.sh.
-test_each_review_prompt_holds_its_focus() {
-  local label
-  new_run
-  REVIEW_final_r1=major-fixed
-  REVIEW_final_r2=major-fixed
-  ON_STEP=collect_prompts
-  drive_to done
-  for label in t1-tier t2-tier final-r2 final-r3 final-check; do
-    assert_focus "$label-review"
-  done
-  assert_no_focus final-r1-review
 }
 
 # Drives a run whose t1-tier review is the undecided variant to its stop at the gate of t1-tier.
@@ -2339,15 +2352,6 @@ test_declined_major_issue_stops_nothing_and_reaches_the_batch() {
   run_py batch "$LOG"
   assert_status 0
   assert_declined "$R1_DIR/status.md"
-}
-
-# plan-2026-12-29.md T22: the run-review-flow runs are in tests/test-run-review-flow.sh.
-test_batch_without_declined_issues_says_so() {
-  new_run
-  drive_to done
-  run_py batch "$LOG"
-  assert_status 0
-  assert_eq None. "$(section 'Declined Issues' | sed '/^$/d')"
 }
 
 # plan-2026-12-29.md T24: the run-review-flow runs are in tests/test-run-review-flow.sh.

@@ -1429,6 +1429,21 @@ test_declined_is_refused_when_files_names_a_path() {
   assert_eq in-progress "$(status_of STY-1)"
 }
 
+test_declined_return_after_a_fix_drops_the_record_of_the_fix() {
+  started_style_issue
+  printf 'ID: STY-1\nSTATUS: fixed\nFILES: a.sh\nTESTS: bash t/a.test.sh — passed\nNEEDS: none\nNOTE: Split the function.\n' \
+    > "$D/returns/STY-1.txt"
+  run triage ingest "$D"
+  assert_status 0
+  run triage set "$D" STY-1 status=in-progress
+  assert_status 0
+  declined_return STY-1 'The project guide asks for this form.'
+  run triage ingest "$D"
+  assert_status 0
+  assert_eq "$(printf '%s\n' '<a id="sty-1"></a>' '### [STY-1] Long function' \
+    '- Reason: The project guide asks for this form.')" "$(entry sty-1)"
+}
+
 # plan-2026-12-29.md T10
 test_user_can_override_a_declined_issue() {
   started_style_issue

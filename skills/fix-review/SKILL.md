@@ -215,6 +215,9 @@ After the last fixer returns, run the tests yourself:
 If the project has no tests, or no line holds a command in automatic mode, skip this step and state
 that in step 6.
 
+Only `fixed` rows take part in the attribution, in both modes. You MUST NOT start a repair fixer for
+a row with another status.
+
 In interactive mode, attribute each failure to a row by footprint: match the failing file or test to
 the files in the row's Files Touched in `fixes.md`. In automatic mode, attribute each failing
 command to each row whose `- Tests:` line holds it. Send each failure to one fixer per row, once:
@@ -226,9 +229,11 @@ command to each row whose `- Tests:` line holds it. Send each failure to one fix
 3. When it returns, run `ingest <review-dir> <ID>`. In interactive mode, if the row is now
    `declined`, present it as a Not Fixed row of step 4.
 
-Then run the full suite again, or the same commands in automatic mode. If a failure attributed to
-the row remains, set the row to `blocked`, with the failing test as `reason=-`. A failure that
-matches no footprint may predate the fixes. Report it to the user and leave it alone.
+Then run the full suite again. In automatic mode, instead run the commands that the `- Tests:` lines
+of `fixes.md` hold after the repair fixers return. If a failure attributed to the row remains, set
+the row to `blocked`, with the failing test as `reason=-`. A row that its repair fixer left
+`declined` MUST keep that status: report its failure to the user instead. A failure that matches no
+footprint may predate the fixes. Report it to the user and leave it alone.
 
 ### 6. Report
 

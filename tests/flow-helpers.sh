@@ -240,12 +240,6 @@ gate_row() {
   grep "^| $1-gate |" "$LOG" || fail "the log has no row for $1-gate: $(rows)"
 }
 
-assert_lacks() {
-  case $1 in
-    *"$2"*) fail "$(printf 'expected text without: %s\nactual:\n%s' "$2" "$1")" ;;
-  esac
-}
-
 # Fails unless the PROMPT that collect_prompts saved for step $1 holds the focus of a later review.
 assert_focus() {
   assert_contains "$(prompt_of "$1") " ' --focus LOG+SEC+COM+DES '
@@ -289,5 +283,10 @@ assert_declined() {
 
 # Fails when a step has two ok or empty rows in the log. Each resume adds a resume row and a probe.
 assert_no_repeated_step() {
-  assert_eq '' "$(rows | awk '$1 != "probe" && $1 != "resume" && ($2 == "ok" || $2 == "empty") { print $1 }' | sort | uniq -d)"
+  local repeated
+  repeated=$(rows |
+    awk '$1 != "probe" && $1 != "resume" && ($2 == "ok" || $2 == "empty") { print $1 }' |
+    sort |
+    uniq -d)
+  assert_eq '' "$repeated"
 }

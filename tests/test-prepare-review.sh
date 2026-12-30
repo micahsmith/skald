@@ -394,9 +394,9 @@ test_bad_floor_creates_no_review_dir() {
   assert_missing "$W/reviews"
 }
 
-# Compares flow.py's severity and verdict copies with triage.py's. The verdicts are the ones for
-# which shown_status returns validated. The test imports triage.py and parses flow.py with ast,
-# because tests must not import flow.
+# Compares flow.py's copies of the severities, the verdicts, and is_design_level with triage.py's.
+# The verdicts are the ones for which shown_status returns validated. The test imports triage.py and
+# parses flow.py with ast, because tests must not import flow.
 test_rank_and_verdict_copies_agree() {
   local values names below floor verdicts confirmed
   values=$(python3 -I -B - "$REPO/skills/validate-review/scripts" "$REPO/shared-scripts/flow.py" <<'PY'
@@ -404,14 +404,22 @@ import ast, sys, types
 sys.path.insert(0, sys.argv[1])
 import triage
 consts = {}
-for node in ast.parse(open(sys.argv[2]).read()).body:
+tree = ast.parse(open(sys.argv[2]).read())
+for node in tree.body:
     if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("SEVERITIES", "VERDICTS", "BELOW_MAJOR", "LOOP_FLOOR", "CONFIRMED", "SHOWN_AS_VERDICT", "NEEDS_USER"):
         consts[node.targets[0].id] = ast.literal_eval(node.value)
 def row(verdict):
     return types.SimpleNamespace(cells={"verdict": verdict})
+copy = [n for n in tree.body if getattr(n, "name", "") == "is_design_level"]
+flow = {}
+exec(compile(ast.Module(body=copy, type_ignores=[]), sys.argv[2], "exec"), flow)
+differs = [f"{d}/{j}" for d in ("yes", "no", "—") for j in ("mechanical", "choice", "design", "—")
+           if flow["is_design_level"]({"Deviates": d, "Judgment": j})
+           != triage.is_design_level(types.SimpleNamespace(cells={"deviates": d, "judgment": j}))]
 validated = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == "validated"]
 shown_itself = [v for v in triage.VERDICTS if triage.shown_status(row(v), None) == v]
 needs = [s for s in triage.STATUSES + triage.VERDICTS if s != "validated" and triage.needs_you(None, s)]
+print("DIFFERS=" + " ".join(differs))
 print("NAMES=" + " ".join(triage.SEVERITIES))
 print("FLOWSEV=" + " ".join(consts["SEVERITIES"]))
 print("FLOWVERDICTS=" + " ".join(consts["VERDICTS"]))
@@ -431,6 +439,7 @@ PY
   floor=$(sed -n 's/^FLOOR=//p' <<< "$values")
   verdicts=$(sed -n 's/^VERDICTS=//p' <<< "$values")
   confirmed=$(sed -n 's/^CONFIRMED=//p' <<< "$values")
+  assert_eq "$(sed -n 's/^DIFFERS=//p' <<< "$values")" ""
   assert_eq "$(sed -n 's/^FLOWSEV=//p' <<< "$values")" "$names"
   assert_eq "$(sed -n 's/^FLOWVERDICTS=//p' <<< "$values")" "$(sed -n 's/^TRIVERDICTS=//p' <<< "$values")"
   assert_eq "$(sed -n 's/^SHOWN=//p' <<< "$values")" "$(sed -n 's/^SHOWNTRIAGE=//p' <<< "$values")"
@@ -534,10 +543,11 @@ test_focus_with_an_empty_element_or_a_comma_creates_no_review_dir() {
 }
 
 # Compares the prefixes in the Issue Format section of deep-review's SKILL.md with their copies in
-# the argument hint, the prep script, and triage.py. triage.py gives an unknown prefix the policy
-# behavior, so a stale key would fail silently.
+# the argument hint, the prep script, triage.py, and flow.py. triage.py gives an unknown prefix the
+# policy behavior, so a stale key would fail silently. FOCUS in flow.py MUST name every prefix that
+# triage.py does not map to style or performance.
 test_prefix_copies_agree() {
-  local skill_md=$REPO/skills/deep-review/SKILL.md prefixes hint keys prefix
+  local skill_md=$REPO/skills/deep-review/SKILL.md prefixes hint keys prefix focus focused
   prefixes=$(awk '/^## / { on = $0 == "## Issue Format" } on' "$skill_md" |
     sed -n 's/^- `\([A-Z]*\)` for .*/\1/p' | sort)
   [ -n "$prefixes" ] || fail "the Issue Format section of deep-review's SKILL.md lists no prefix"
@@ -553,6 +563,22 @@ PY
   for prefix in $keys; do
     assert_line "$prefixes" "$prefix"
   done
+  focus=$(python3 -I -B - "$REPO/shared-scripts/flow.py" <<'PY'
+import ast, sys
+for node in ast.parse(open(sys.argv[1]).read()).body:
+    if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "FOCUS":
+        print("\n".join(sorted(ast.literal_eval(node.value).split("+"))))
+PY
+  )
+  focused=$(python3 -I -B - "$REPO/skills/validate-review/scripts" $prefixes <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import triage
+print("\n".join(p for p in sys.argv[2:]
+                if triage.POLICY_OF_PREFIX.get(p) not in ("style", "performance")))
+PY
+  )
+  assert_eq "$focused" "$focus"
   setup_repo
   for prefix in $prefixes; do
     run prep --work-dir "$W" --focus "$prefix"

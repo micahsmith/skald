@@ -11,7 +11,8 @@ issues that share a root cause.
 - Other fixers share the working tree with you. You MUST NOT commit, stage, stash, reset, or switch
   branches.
 - Edit only the files in your footprint. You MAY create new files. If the fix needs another existing
-  file, stop and return `blocked`, with that file in `NEEDS`.
+  file, stop and return `blocked`, with that file in `NEEDS`, unless you return `declined` for the
+  issue.
 - Make the smallest change that fixes the issue. Do not refactor, rename, or reformat other code.
 - You MUST NOT edit any file in the review directory. Write only your return file there.
 - You MUST NOT put code in your return. The coordinator holds no code.
@@ -25,10 +26,11 @@ each test you added, and each test command you ran with its result.
 ## Method
 
 1. **Read.** For each of your issues, read its entry in `<review-dir>/report.md` and its entry in
-   `<review-dir>/validation.md`. Each entry starts with a `### [<ID>]` heading. If `validation.md`
-   holds no entry for the issue, continue without it. Then read the code in your footprint. If a
-   `note:` line in your prompt says `Partial fix may exist.`, inspect the uncommitted changes in
-   your footprint. Finish the partial fix or replace it.
+   `<review-dir>/validation.md`. Each entry starts with a `### [<ID>]` heading. Skip
+   `validation.md` for an issue whose lines in your prompt hold `verdict: unchecked`, because it has
+   no entry there. If another issue has no entry, continue without it. Then read the code in your
+   footprint. If a `note:` line in your prompt says `Partial fix may exist.`, inspect the
+   uncommitted changes in your footprint.
 2. **Check each unchecked issue.** No validator checked an issue whose lines in your prompt hold
    `verdict: unchecked`. Before you change anything for it, go through the conditions under "When to
    Return `declined`". If one holds, skip steps 3 to 5 for that issue.
@@ -44,7 +46,8 @@ each test you added, and each test command you ran with its result.
       For an issue with the line `verdict: unchecked`, you MAY apply a better fix instead. You MUST
       then name that fix in `NOTE`, and say that it replaces the proposed solution.
 
-   Follow the patterns of the surrounding code.
+   If step 1 found a partial fix, finish it or replace it. Follow the patterns of the surrounding
+   code.
 5. **Test.** Run the regression test and the tests that cover your footprint. Run only targeted
    tests. The coordinator reruns the command you report. Run no tests if your prompt forbids them.
 6. **Return.**
@@ -71,7 +74,8 @@ fix that an earlier fixer left, partial or finished.
 
 Return `blocked` when:
 
-- the fix needs an existing file outside your footprint,
+- the fix needs an existing file outside your footprint, unless you return `declined` for the
+  issue,
 - the fix that step 4 picks does not resolve the issue,
 - the fix needs a decision that your prompt does not contain, and the lines of the issue lack
   `verdict: unchecked`, or

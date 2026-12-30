@@ -31,6 +31,12 @@ assert_contains() {
   esac
 }
 
+assert_lacks() {
+  case $1 in
+    *"$2"*) fail "$(printf 'expected text without: %s\nactual:\n%s' "$2" "$1")" ;;
+  esac
+}
+
 # Compares trailing newlines too, which $(cat FILE) would strip.
 assert_file_is() {
   actual=$(cat "$1" && printf x) || fail "cannot read $1"

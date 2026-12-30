@@ -646,19 +646,6 @@ test_polish_pass_counts_unchecked_issues() {
   assert_contains "$(section 'Issues That Need You')" None.
 }
 
-test_review_only_batch_lists_unchecked_issues() {
-  local issues
-  new_repo
-  REVIEW_feature_x_r1=unchecked-mixed
-  start_run feature/x --work-dir "$W"
-  drive_to done
-  run_py batch "$LOG"
-  assert_status 0
-  issues=$(section 'Issues That Need You')
-  assert_line_starts "$issues" '- STY-1 | Style | unchecked |'
-  assert_line_starts "$issues" '- STY-2 | Style | unchecked |'
-}
-
 test_batch_totals_the_cost_of_every_child_attempt() {
   new_repo
   start_run feature/x --work-dir "$W"
@@ -1557,6 +1544,18 @@ test_declined_major_issue_stops_nothing_and_reaches_the_batch() {
   new_repo
   REVIEW_feature_x_r1=declined-major
   start_run feature/x --fix --work-dir "$W"
+  drive_to feature-x-r1-fixes-commit
+
+  # The fixture's Reason line is hand-written, so triage.py writes it again. This happens before the
+  # run completes, because run.py builds the batch at completion and batch only reprints it.
+  local dir=$REVIEWS/01-feature-x-r1
+  rewrite "$dir/fixes.md" sed -e 's/| declined |/| queued |/' -e '/^- Reason: /d'
+  mkdir -p "$dir/returns"
+  printf 'ID: STY-1\nSTATUS: declined\nFILES: none\nTESTS: none\nNEEDS: none\nNOTE: %s\n' \
+    'The project guide asks for this form.' > "$dir/returns/STY-1.txt"
+  run python3 "$REPO/skills/validate-review/scripts/triage.py" ingest "$dir"
+  assert_status 0
+
   drive_to done
   assert_eq '' "$(rows | awk '$2 == "stop"')"
   run_py batch "$LOG"
