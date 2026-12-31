@@ -15,17 +15,7 @@ pub fn test(root: &Path) -> Result<(), Error> {
         }),
         step("bash tests", || passes(bash_tests(root))),
         step("bash tests against skald", || {
-            let args = [
-                "test",
-                "--package",
-                "skald",
-                "--test",
-                "bash",
-                "--",
-                "--ignored",
-                "--nocapture",
-            ];
-            passes(cargo_command(root, &args))
+            passes(skald_bash_tests(root))
         }),
     ];
     let failed = run_all(steps);
@@ -65,6 +55,20 @@ fn bash_tests(root: &Path) -> Command {
         .current_dir(root)
         .env_remove("SKALD_BIN");
     bash
+}
+
+fn skald_bash_tests(root: &Path) -> Command {
+    let args = [
+        "test",
+        "--package",
+        "skald",
+        "--test",
+        "bash",
+        "--",
+        "--include-ignored",
+        "--nocapture",
+    ];
+    cargo_command(root, &args)
 }
 
 /// Returns a command that runs the cargo named by `CARGO`, or `cargo` when `CARGO` is unset.
@@ -142,6 +146,31 @@ mod tests {
                 true
             }),
         ]
+    }
+
+    #[test]
+    fn skald_bash_tests_run_a_test_that_is_not_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"skald\"\nedition = \"2024\"\n[workspace]\n",
+        );
+        write("src/lib.rs", "");
+        write("tests/bash.rs", "#[test]\nfn fails() {\n    panic!();\n}\n");
+
+        let mut command = skald_bash_tests(root.path());
+        command.env("CARGO_TARGET_DIR", root.path().join("target"));
+
+        let output = command.output().unwrap();
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("test fails ... FAILED"), "{stdout}");
+        assert!(!output.status.success());
     }
 
     #[test]
