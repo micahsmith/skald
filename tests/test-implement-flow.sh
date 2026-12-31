@@ -269,6 +269,36 @@ test_init_does_not_write_through_a_symlink_at_the_temporary_name() {
   [ -f "$LOG" ] && [ ! -L "$LOG" ] || fail "the run log is not a regular file"
 }
 
+test_init_refuses_a_symlink_at_the_logs_folder() {
+  new_repo
+  mkdir "$SANDBOX/outside"
+  ln -s "$SANDBOX/outside" "$WD/logs"
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 1
+  assert_contains "$stdout" "$WD/logs is a symlink"
+  assert_no_branch feature/wordstats
+  assert_missing "$LOG"
+}
+
+test_init_refuses_a_symlink_in_the_logs_folder() {
+  new_repo
+  mkdir "$WD/logs"
+  ln -s "$SANDBOX/outside" "$WD/logs/probe.jsonl"
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 1
+  assert_contains "$stdout" "$WD/logs/probe.jsonl is a symlink"
+  assert_no_branch feature/wordstats
+  assert_missing "$LOG"
+}
+
+test_init_accepts_an_ordinary_logs_folder() {
+  new_repo
+  mkdir -p "$WD/logs/older"
+  printf 'old\n' > "$WD/logs/probe.jsonl"
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 0
+}
+
 test_first_next_gives_the_probe() {
   new_run
   run_py next "$LOG"
@@ -442,11 +472,11 @@ test_detail_round_trips() {
 test_usage_exits_2() {
   run_py
   assert_status 2
-  assert_contains "$stderr" run.py
+  assert_contains "$stderr" 'record <run-log> <step> <result>'
   assert_eq '' "$stdout"
   run_py next
   assert_status 2
-  assert_contains "$stderr" run.py
+  assert_contains "$stderr" 'record <run-log> <step> <result>'
   assert_eq '' "$stdout"
 }
 

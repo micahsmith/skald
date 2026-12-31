@@ -18,13 +18,6 @@ use crate::plan::{self, Kind, Plan, Tier};
 use crate::sha256::hex_digest;
 use crate::text::{decode, encode, number, re};
 
-const USAGE: &str = "Usage:
-  run.py init <plan> <branch>
-  run.py resume <run-log>
-  run.py next <run-log>
-  run.py record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
-  run.py commit <run-log> <step>
-  run.py batch <run-log>";
 const CHECK: &str = "final-check";
 
 struct Run {
@@ -42,9 +35,10 @@ fn link_target(log: &Log, label: &str) -> Walk<String> {
     let target = log.header(label).and_then(plan::link_target);
     target.map(str::to_string).ok_or_else(|| {
         fail(format!(
-            "the run log {} has no {label} line with a link. Restore the line that run.py init \
+            "the run log {} has no {label} line with a link. Restore the line that {} init \
              wrote.",
-            log.path
+            log.path,
+            Run::COMMAND
         ))
     })
 }
@@ -205,12 +199,13 @@ impl Run {
 }
 
 impl Flow for Run {
+    const COMMAND: &'static str = "skald implement-flow";
     const TITLE: &'static str = "Run";
     const HEADER_ORDER: &'static [&'static str] =
         &["Plan", "Spec", "Branch", "Tests", "Skills", "Status"];
 
     fn open(log_path: &str) -> Walk<Run> {
-        let mut core = Core::open(log_path, Run::TITLE, Run::HEADER_ORDER)?;
+        let mut core = Core::open(log_path, Run::TITLE, Run::HEADER_ORDER, Run::COMMAND)?;
         core.log.hashes.get_or_insert_default();
         let work_dir = core.log_dir.clone();
         if !flow::is_safe(&work_dir) {
@@ -229,8 +224,9 @@ impl Flow for Run {
         let line = core.log.header("Branch").unwrap_or("");
         let Some(found) = form.captures(line) else {
             return Err(fail(format!(
-                "the run log {log_path} has no Branch line in the form that run.py init writes. \
-                 Restore that line."
+                "the run log {log_path} has no Branch line in the form that {} init writes. \
+                 Restore that line.",
+                Run::COMMAND
             )));
         };
         let (branch, start) = (found[1].to_string(), found[2].to_string());
@@ -239,7 +235,7 @@ impl Flow for Run {
             ("plan path", &plan_path),
             ("spec path", spec.as_deref().unwrap_or("")),
         ];
-        flow::check_log_values(log_path, &checked, "init")?;
+        flow::check_log_values(log_path, &checked, &format!("{} init", Run::COMMAND))?;
         Ok(Run {
             tree: flow::worktree_folder(&work_dir),
             reviews: flow::reviews_folder(&work_dir),
@@ -557,7 +553,8 @@ fn check_plan_changes(run: &Run, new: &Hashes) -> Walk<Option<Stop>> {
     if !problems.is_empty() {
         return Ok(Some(Stop::resume(
             format!(
-                "check-plan.py finds problems in the changed plan: {}",
+                "{} finds problems in the changed plan: {}",
+                check_plan::NAME,
                 problems.join("; ")
             ),
             &run.plan_path,
@@ -600,7 +597,10 @@ fn plan_problems(plan_path: &str, name: &str) -> Walk<Vec<String>> {
             let error = checked.output.stderr.trim().lines().next_back();
             let error = error.map_or(format!("exit {code}"), str::to_string);
             let error = error.strip_prefix("ERROR: ").unwrap_or(&error);
-            Err(fail(format!("check-plan.py cannot check {name}: {error}")))
+            Err(fail(format!(
+                "{} cannot check {name}: {error}",
+                check_plan::NAME
+            )))
         }
     }
 }
@@ -631,13 +631,15 @@ fn check_init(plan_arg: &str, plan_path: &str, branch: &str) -> Walk<Start> {
     let log_path = paths::join(work_dir, &format!("run-{date}.md"));
     if paths::is_present(&log_path) {
         return refused(format!(
-            "the run log {log_path} exists. Resume that run with run.py resume"
+            "the run log {log_path} exists. Resume that run with {} resume",
+            Run::COMMAND
         ));
     }
     let problems = plan_problems(plan_path, plan_arg)?;
     if !problems.is_empty() {
         return refused(format!(
-            "check-plan.py finds problems in the plan. Fix them:\n{}",
+            "{} finds problems in the plan. Fix them:\n{}",
+            check_plan::NAME,
             problems.join("\n")
         ));
     }
@@ -683,12 +685,44 @@ fn check_init(plan_arg: &str, plan_path: &str, branch: &str) -> Walk<Start> {
              without a worktree folder"
         ));
     }
+    if let Some(link) = logs_symlink(work_dir)? {
+        return refused(format!(
+            "{link} is a symlink, so the run could write outside the work directory. Remove the \
+             symlink, or move the plan to another folder"
+        ));
+    }
     Ok(Start {
         commit: commit.line().to_string(),
         plan,
         log_path,
         root,
     })
+}
+
+/// Returns the logs folder of `work_dir` if it is a symlink, or else the first symlink that it
+/// directly holds.
+fn logs_symlink(work_dir: &str) -> Walk<Option<String>> {
+    let logs = flow::logs_folder(work_dir);
+    if paths::os(&logs).is_symlink() {
+        return Ok(Some(logs));
+    }
+    if !paths::is_dir(&logs) {
+        return Ok(None);
+    }
+    let mut names = match paths::list(&logs) {
+        Ok(names) => names,
+        Err(err) => {
+            return refused(format!(
+                "{logs} cannot be listed: {}. Make it readable",
+                paths::reason(&err)
+            ));
+        }
+    };
+    names.sort();
+    Ok(names
+        .iter()
+        .map(|name| paths::join(&logs, name))
+        .find(|path| paths::os(path).is_symlink()))
 }
 
 /// Appends the folder to the exclude file of the repository at `root`, so that git status in the
@@ -768,6 +802,19 @@ fn command_init(args: &[String], output: &mut Output) -> Walk<i32> {
     Ok(0)
 }
 
+fn usage() -> String {
+    let command = Run::COMMAND;
+    format!(
+        "Usage:
+  {command} init <plan> <branch>
+  {command} resume <run-log>
+  {command} next <run-log>
+  {command} record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
+  {command} commit <run-log> <step>
+  {command} batch <run-log>"
+    )
+}
+
 pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let own = [
         Command {
@@ -781,5 +828,5 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
             run: command_resume,
         },
     ];
-    flow::main::<Run>(&own, USAGE, args, output)
+    flow::main::<Run>(&own, &usage(), args, output)
 }

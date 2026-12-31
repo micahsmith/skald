@@ -293,8 +293,13 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn open(path: &str, prefix: &'static str, order: &'static [&'static str]) -> Walk<Core> {
-        let log = Log::read(path, prefix, order)?;
+    pub fn open(
+        path: &str,
+        prefix: &'static str,
+        order: &'static [&'static str],
+        command: &str,
+    ) -> Walk<Core> {
+        let log = Log::read(path, prefix, order, command)?;
         Ok(Core {
             log_dir: paths::dirname(&paths::absolute(path)).to_string(),
             log,
@@ -440,6 +445,9 @@ impl Core {
 pub trait Flow: Sized {
     fn open(log_path: &str) -> Walk<Self>;
 
+    /// How usage texts and messages name the command of the flow.
+    const COMMAND: &'static str;
+
     /// The prefix of the log title, and the order of the header lines.
     const TITLE: &'static str;
     const HEADER_ORDER: &'static [&'static str];
@@ -558,7 +566,7 @@ pub fn check_log_values(log_path: &str, pairs: &[(&str, &str)], command: &str) -
     for (what, value) in pairs {
         if !value.is_empty() && !is_safe(value) {
             return Err(fail(format!(
-                "the run log {log_path} holds a {what} with {}. Restore the value that run.py \
+                "the run log {log_path} holds a {what} with {}. Restore the value that \
                  {command} wrote.",
                 safe_rule()
             )));

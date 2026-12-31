@@ -54,9 +54,11 @@ on the same review directory.
 
   `init` checks the plan with `check-plan.py`. It checks that the plan's start branch exists, that
   the new branch does not, that the branch name, plan path, and spec path hold no text that the shell
-  could expand in a child prompt (a refusal names the allowed characters), and that
-  `<work-dir>/worktree/` does not exist. It changes nothing until every check passes. Then it creates the branch in the worktree `<work-dir>/worktree/`, from the
-  start branch's commit, and writes the run log. It prints `RUN_LOG=<run-log>`.
+  could expand in a child prompt (a refusal names the allowed characters), that
+  `<work-dir>/worktree/` does not exist, and that `<work-dir>/logs` neither is nor directly holds a
+  symlink. It changes nothing until every check passes. Then it creates the branch in the worktree
+  `<work-dir>/worktree/`, from the start branch's commit, and writes the run log. It prints
+  `RUN_LOG=<run-log>`.
 
 Every new run starts with three steps:
 

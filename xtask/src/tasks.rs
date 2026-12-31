@@ -1,24 +1,23 @@
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
 
 use crate::Error;
 
-/// Runs the Rust tests in `root`, and then the Bash tests against the Python scripts and against
-/// the skald binary. Every part runs, even after an earlier part fails. The error names each failed
-/// part.
+/// Runs the Rust tests in `root`, and then, at the same time, the Bash tests against the Python
+/// scripts and against the skald binary. Every part runs, even after an earlier part fails. The
+/// error names each failed part.
 pub fn test(root: &Path) -> Result<(), Error> {
-    let steps = vec![
-        step("cargo test", || {
-            passes(cargo_command(root, &["test", "--workspace"]))
-        }),
-        step("bash tests", || passes(bash_tests(root))),
-        step("bash tests against skald", || {
-            passes(skald_bash_tests(root))
-        }),
-    ];
-    let failed = run_all(steps);
+    let mut failed = run_all(vec![step("cargo test", || {
+        passes(cargo_command(root, &["test", "--workspace"]))
+    })]);
+    failed.extend(run_bash_suites(
+        bash_tests(root),
+        skald_bash_tests_build(root),
+        skald_bash_tests(root),
+    ));
     if failed.is_empty() {
         Ok(())
     } else {
@@ -49,6 +48,44 @@ pub fn ci(root: &Path) -> Result<(), Error> {
     }
 }
 
+/// Runs `build`, and then runs `python` and `skald` at the same time. A failed `build` skips
+/// `skald`. The output of `skald` is printed after both end, so that the two outputs do not mix.
+/// Returns the names of the suites that failed.
+fn run_bash_suites(python: Command, build: Command, skald: Command) -> Vec<&'static str> {
+    let built = passes(build);
+    std::thread::scope(|scope| {
+        // The thread drains the pipe while `python` runs, so a full pipe cannot stall `skald`.
+        let skald = built.then(|| scope.spawn(|| captured(skald)));
+        run_all(vec![
+            step("bash tests", || passes(python)),
+            step("bash tests against skald", || {
+                skald.is_some_and(|thread| {
+                    match thread.join().expect("the capture thread panicked") {
+                        Ok((passed, output)) => {
+                            std::io::stdout().write_all(&output).is_ok() && passed
+                        }
+                        Err(err) => fail(format!("cannot run the skald tests: {err}")),
+                    }
+                })
+            }),
+        ])
+    })
+}
+
+/// Runs `command`, and returns whether it exits 0, with its stdout and stderr in the order written.
+fn captured(mut command: Command) -> std::io::Result<(bool, Vec<u8>)> {
+    let (mut reader, writer) = std::io::pipe()?;
+    command.stdout(writer.try_clone()?).stderr(writer);
+    let mut child = command.spawn()?;
+    // `command` holds write ends of the pipe, and the read ends only after every write end closes.
+    drop(command);
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output)?;
+    Ok((child.wait()?.success(), output))
+}
+
+// This call and `bash_tests_pass_against_skald` in crates/skald/tests/bash.rs MUST differ only in
+// SKALD_BIN. Put shared setup in scripts/test.sh.
 fn bash_tests(root: &Path) -> Command {
     let mut bash = Command::new("bash");
     bash.arg("scripts/test.sh")
@@ -57,18 +94,18 @@ fn bash_tests(root: &Path) -> Command {
     bash
 }
 
+const SKALD_BASH_TESTS: [&str; 5] = ["test", "--package", "skald", "--test", "bash"];
+
+fn skald_bash_tests_build(root: &Path) -> Command {
+    let mut cargo = cargo_command(root, &SKALD_BASH_TESTS);
+    cargo.arg("--no-run");
+    cargo
+}
+
 fn skald_bash_tests(root: &Path) -> Command {
-    let args = [
-        "test",
-        "--package",
-        "skald",
-        "--test",
-        "bash",
-        "--",
-        "--include-ignored",
-        "--nocapture",
-    ];
-    cargo_command(root, &args)
+    let mut cargo = cargo_command(root, &SKALD_BASH_TESTS);
+    cargo.args(["--", "--include-ignored", "--nocapture"]);
+    cargo
 }
 
 /// Returns a command that runs the cargo named by `CARGO`, or `cargo` when `CARGO` is unset.
@@ -171,6 +208,47 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("test fails ... FAILED"), "{stdout}");
         assert!(!output.status.success());
+    }
+
+    fn bash_in(dir: &Path, script: &str) -> Command {
+        let mut bash = Command::new("bash");
+        bash.args(["-c", script]).current_dir(dir);
+        bash
+    }
+
+    #[test]
+    fn bash_suites_run_at_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        // Each script passes only if the other one starts while it is still running.
+        let meet = |own: &str, other: &str| {
+            let script = format!(
+                "touch {own}; for _ in {{1..100}}; do [ -e {other} ] && exit; sleep 0.1; done; exit 1"
+            );
+            bash_in(dir.path(), &script)
+        };
+
+        let failed = run_bash_suites(
+            meet("python", "skald"),
+            bash_in(dir.path(), "true"),
+            meet("skald", "python"),
+        );
+
+        assert_eq!(failed, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn python_suite_runs_when_the_skald_build_fails() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let failed = run_bash_suites(
+            bash_in(dir.path(), "touch python"),
+            bash_in(dir.path(), "false"),
+            bash_in(dir.path(), "touch skald"),
+        );
+
+        assert_eq!(failed, vec!["bash tests against skald"]);
+        assert!(dir.path().join("python").exists());
+        assert!(!dir.path().join("skald").exists());
     }
 
     #[test]

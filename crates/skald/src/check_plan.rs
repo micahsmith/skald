@@ -12,7 +12,8 @@ use crate::plan::{
 };
 use crate::text::re;
 
-const USAGE: &str = "Usage: check-plan.py <plan>";
+/// How usage texts and messages name this command.
+pub const NAME: &str = "skald check-plan";
 const SUBSECTIONS: [&str; 3] = ["Units", "Fixtures", "Tests"];
 const KINDS: [&str; 3] = ["automated", "agent", "human"];
 
@@ -525,7 +526,7 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
         return Err(Exit::error(
             2,
             format!(
-                "check-plan.py takes one argument, the plan file, but got {}. {USAGE}",
+                "{NAME} takes one argument, the plan file, but got {}. Usage: {NAME} <plan>",
                 args.len()
             ),
         ));

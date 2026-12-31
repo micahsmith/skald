@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 use std::io;
 
+use serde_json::Value;
+
 use super::log::table_lines;
 use super::steps::LOOP_FLOOR;
 use super::{Core, Flow, Walk, fail};
-use crate::json::Json;
 use crate::output::{Finished, capture};
 use crate::paths;
 use crate::text::{decode, number, re};
@@ -220,10 +221,8 @@ pub fn new_review<F: Flow>(run: &F, label: &str) -> Walk<Option<String>> {
 pub fn child_cost(path: &str) -> String {
     let cost = std::fs::read(paths::os(path))
         .ok()
-        .and_then(|bytes| Json::parse(&String::from_utf8(bytes).ok()?))
-        .and_then(|result| match result.get("total_cost_usd") {
-            Some(Json::Number(cost)) if cost.is_finite() && *cost >= 0.0 => Some(*cost),
-            _ => None,
-        });
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|result| result["total_cost_usd"].as_f64())
+        .filter(|cost| *cost >= 0.0);
     cost.map_or("unknown".to_string(), |cost| format!("{cost:.4}"))
 }

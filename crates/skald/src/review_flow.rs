@@ -15,12 +15,6 @@ use crate::output::{Exit, Output};
 use crate::paths;
 use crate::text::{ascii, decode, number, re};
 
-const USAGE: &str = "Usage:
-  run.py start [<target>] [<base>] [--fix] (--work-dir <dir> | --folder <dir>) [--fetch]
-  run.py next <run-log>
-  run.py record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
-  run.py commit <run-log> <step>
-  run.py batch <run-log>";
 const LOG_NAME: &str = "run.md";
 
 /// Returns the number and the target label of a run folder's name.
@@ -56,9 +50,10 @@ struct Run {
 fn header_match(log: &Log, label: &str, form: &Regex) -> Walk<Vec<String>> {
     let Some(found) = form.captures(log.header(label).unwrap_or("")) else {
         return Err(fail(format!(
-            "the run log {} has no {label} line in the form that run.py start writes. Restore \
+            "the run log {} has no {label} line in the form that {} start writes. Restore \
              that line.",
-            log.path
+            log.path,
+            Run::COMMAND
         )));
     };
     Ok(found
@@ -115,6 +110,7 @@ fn header_spec(lines: &[String]) -> Option<&str> {
 }
 
 impl Flow for Run {
+    const COMMAND: &'static str = "skald run-review-flow";
     const TITLE: &'static str = "Review Run";
     const HEADER_ORDER: &'static [&'static str] = &[
         "Target",
@@ -130,7 +126,7 @@ impl Flow for Run {
     ];
 
     fn open(log_path: &str) -> Walk<Run> {
-        let core = Core::open(log_path, Run::TITLE, Run::HEADER_ORDER)?;
+        let core = Core::open(log_path, Run::TITLE, Run::HEADER_ORDER, Run::COMMAND)?;
         let log = &core.log;
         let target = header_match(log, "Target", re!(r"^`([^`]+)` at `([0-9a-f]+)`$"))?;
         let base = header_match(log, "Base", re!(r"^`([^`]+)`, merge-base `([0-9a-f]+)`$"))?;
@@ -140,7 +136,8 @@ impl Flow for Run {
             _ => {
                 return Err(fail(format!(
                     "the run log {log_path} has no Mode line that names review or fix. Restore \
-                     the line that run.py start wrote."
+                     the line that {} start wrote.",
+                    Run::COMMAND
                 )));
             }
         };
@@ -150,7 +147,8 @@ impl Flow for Run {
         let Some((_, label)) = run_folder(paths::basename(&core.log_dir)) else {
             return Err(fail(format!(
                 "the run log {log_path} is not in a run folder named run-<NN>-<target label>. \
-                 Pass the RUN_LOG path that run.py start printed."
+                 Pass the RUN_LOG path that {} start printed.",
+                Run::COMMAND
             )));
         };
         let tree_line = log.header("Tree").unwrap_or("");
@@ -169,7 +167,7 @@ impl Flow for Run {
             ("label", label),
             ("tree path", in_place.as_deref().unwrap_or("")),
         ];
-        flow::check_log_values(log_path, &checked, "start")?;
+        flow::check_log_values(log_path, &checked, &format!("{} start", Run::COMMAND))?;
         Ok(Run {
             target: target[0].clone(),
             start: target[1].clone(),
@@ -358,7 +356,7 @@ struct Options {
 }
 
 fn usage_error(message: impl AsRef<str>) -> Halt {
-    fail(format!("{}.\n{USAGE}", message.as_ref()))
+    fail(format!("{}.\n{}", message.as_ref(), usage()))
 }
 
 fn parse_start(args: &[String]) -> Walk<Options> {
@@ -372,30 +370,40 @@ fn parse_start(args: &[String]) -> Walk<Options> {
                 let folder = rest
                     .next()
                     .filter(|folder| !folder.is_empty() && !folder.starts_with('-'))
-                    .ok_or_else(|| usage_error(format!("run.py start {arg} needs a folder")))?;
+                    .ok_or_else(|| {
+                        usage_error(format!("{} start {arg} needs a folder", Run::COMMAND))
+                    })?;
                 if folders.iter().any(|(option, _)| *option == arg) {
-                    return Err(usage_error(format!("run.py start takes {arg} once")));
+                    return Err(usage_error(format!(
+                        "{} start takes {arg} once",
+                        Run::COMMAND
+                    )));
                 }
                 folders.push((arg, folder));
             }
             "--fetch" => fetch = true,
             "--fix" => fix = true,
             _ if arg.starts_with('-') => {
-                return Err(usage_error(format!("run.py start has no option {arg}")));
+                return Err(usage_error(format!(
+                    "{} start has no option {arg}",
+                    Run::COMMAND
+                )));
             }
             _ => positional.push(arg),
         }
     }
     if positional.len() > 2 {
         return Err(usage_error(format!(
-            "run.py start takes at most a target and a base, but got {} arguments",
+            "{} start takes at most a target and a base, but got {} arguments",
+            Run::COMMAND,
             positional.len()
         )));
     }
     let [(option, folder)] = folders[..] else {
-        return Err(usage_error(
-            "run.py start needs exactly one of --work-dir and --folder",
-        ));
+        return Err(usage_error(format!(
+            "{} start needs exactly one of --work-dir and --folder",
+            Run::COMMAND
+        )));
     };
     Ok(Options {
         target: positional.first().map(|name| name.to_string()),
@@ -1075,13 +1083,25 @@ fn command_start(args: &[String], output: &mut Output) -> Walk<i32> {
     Ok(0)
 }
 
+fn usage() -> String {
+    let command = Run::COMMAND;
+    format!(
+        "Usage:
+  {command} start [<target>] [<base>] [--fix] (--work-dir <dir> | --folder <dir>) [--fetch]
+  {command} next <run-log>
+  {command} record <run-log> <step> <result>    reads the step's KEY: value lines on stdin
+  {command} commit <run-log> <step>
+  {command} batch <run-log>"
+    )
+}
+
 pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let own = [Command {
         name: "start",
         arguments: None,
         run: command_start,
     }];
-    flow::main::<Run>(&own, USAGE, args, output)
+    flow::main::<Run>(&own, &usage(), args, output)
 }
 
 #[cfg(test)]

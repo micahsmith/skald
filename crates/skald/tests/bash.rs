@@ -4,6 +4,9 @@ use std::process::Command;
 
 // Cargo gives CARGO_BIN_EXE_skald to this test but not to xtask, so xtask runs scripts/test.sh
 // through this test.
+//
+// This call and `bash_tests` in xtask/src/tasks.rs MUST differ only in SKALD_BIN. Put shared
+// setup in scripts/test.sh.
 #[test]
 #[ignore = "`cargo xtask test` runs this as its own step"]
 fn bash_tests_pass_against_skald() {

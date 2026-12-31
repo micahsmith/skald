@@ -127,7 +127,8 @@ test_valid_plan_passes() {
 test_no_arguments_print_usage() {
   check_plan
   assert_status 2
-  assert_contains "$stderr" "check-plan.py <plan>"
+  assert_contains "$stderr" check-plan
+  assert_contains "$stderr" "<plan>"
   assert_eq "" "$stdout"
 }
 
@@ -135,7 +136,8 @@ test_two_arguments_print_usage() {
   base_pair
   check_plan "$P" "$S"
   assert_status 2
-  assert_contains "$stderr" "check-plan.py <plan>"
+  assert_contains "$stderr" check-plan
+  assert_contains "$stderr" "<plan>"
   assert_eq "" "$stdout"
 }
 

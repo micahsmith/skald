@@ -10,6 +10,9 @@ use super::{
 };
 use crate::paths;
 
+/// How messages name the triage command.
+const TRIAGE: &str = "skald triage";
+
 const ATTEMPTS: usize = 2;
 /// The lowest severity that the review loop fixes and reviews again.
 pub const LOOP_FLOOR: &str = "Major";
@@ -317,7 +320,7 @@ fn perform<F: Flow>(run: &F, step: &Step, perform: &Perform) -> Result<String, S
     } else {
         let error = result.output.stderr.trim().lines().next_back();
         let error = error.map_or(format!("exit {}", result.code), str::to_string);
-        causes.push(format!("triage.py summary failed: {error}"));
+        causes.push(format!("{TRIAGE} summary failed: {error}"));
     }
     if causes.is_empty() {
         let fixed = if fixed_major(folder) { "yes" } else { "no" };

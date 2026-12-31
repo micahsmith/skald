@@ -238,11 +238,17 @@ impl Log {
             })
     }
 
-    /// Reads the run log at `path`, whose title line starts with `# <prefix>: `.
-    pub fn read(path: &str, prefix: &'static str, order: &'static [&'static str]) -> Walk<Log> {
+    /// Reads the run log at `path`, whose title line starts with `# <prefix>: `. `command` names
+    /// the writer of the log in error messages.
+    pub fn read(
+        path: &str,
+        prefix: &'static str,
+        order: &'static [&'static str],
+        command: &str,
+    ) -> Walk<Log> {
         let bytes = fs::read(paths::os(path)).map_err(|err| {
             fail(format!(
-                "cannot read the run log {path}: {}. Pass the RUN_LOG path that run.py printed.",
+                "cannot read the run log {path}: {}. Pass the RUN_LOG path that {command} printed.",
                 paths::reason(&err)
             ))
         })?;
@@ -252,8 +258,8 @@ impl Log {
         let head = lines.iter().position(|line| *line == STEP_HEAD);
         let (Some(title), Some(head), true) = (title, head, lines.contains(&BATCH_HEADING)) else {
             return Err(fail(format!(
-                "{path} is not a run log that run.py wrote. Pass the RUN_LOG path that run.py \
-                 printed."
+                "{path} is not a run log that {command} wrote. Pass the RUN_LOG path that \
+                 {command} printed."
             )));
         };
         let mut log = Log::new(path.to_string(), prefix, order, title);
@@ -270,7 +276,7 @@ impl Log {
             if !row.commit.bytes().all(is_hash) {
                 return Err(fail(format!(
                     "the run log {path} holds a Commit cell that is not a commit hash. Restore \
-                     the value that run.py wrote."
+                     the value that {command} wrote."
                 )));
             }
             log.rows.push(row);

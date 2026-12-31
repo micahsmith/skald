@@ -1,5 +1,5 @@
 //! SHA-256, as FIPS 180-4 defines it. The run log uses it to notice a changed plan. It guards
-//! against no attacker.
+//! against no attacker. The sha2 crate would bring 9 packages for this one short hash.
 
 const ROUND: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

@@ -130,7 +130,10 @@ fn probed_skills(detail: &str) -> [Option<String>; Skill::ALL.len()] {
 fn check_record<F: Flow>(run: &mut F, ident: &str, result: &str, detail: &str) -> Walk<Step> {
     let step = check_step(run, ident)?;
     if step.kind == StepKind::Commit {
-        return refused("a commit step takes no result. Run run.py commit");
+        return refused(format!(
+            "a commit step takes no result. Run {} commit",
+            F::COMMAND
+        ));
     }
     let results = step.kind.results();
     let Some((_, wanted)) = results.iter().find(|(name, _)| *name == result) else {
@@ -236,8 +239,9 @@ fn commit<F: Flow>(log_path: &str, ident: &str, output: &mut Output) -> Walk<i32
             return Ok(step);
         }
         refused(format!(
-            "it is a {} step. Report its result with run.py record",
-            step.kind.as_str()
+            "it is a {} step. Report its result with {} record",
+            step.kind.as_str(),
+            F::COMMAND
         ))
     });
     let step = match step {
@@ -281,7 +285,7 @@ fn commit<F: Flow>(log_path: &str, ident: &str, output: &mut Output) -> Walk<i32
 }
 
 fn batch<F: Flow>(log_path: &str, output: &mut Output) -> Walk<i32> {
-    let log = Log::read(log_path, F::TITLE, F::HEADER_ORDER)?;
+    let log = Log::read(log_path, F::TITLE, F::HEADER_ORDER, F::COMMAND)?;
     if log.header("Status") != Some("complete") {
         output.print(format!(
             "batch refuses {log_path}, because the run is not complete. Run next until it prints \
@@ -334,10 +338,11 @@ pub fn main<F: Flow>(
         },
     ];
     let Some((name, args)) = args.split_first() else {
-        return Err(Exit::error(2, format!("run.py needs a command.\n{usage}")));
+        let message = format!("{} needs a command.\n{usage}", F::COMMAND);
+        return Err(Exit::error(2, message));
     };
     let Some(command) = own.iter().chain(&shared).find(|known| known.name == name) else {
-        let message = format!("run.py has no command {name}.\n{usage}");
+        let message = format!("{} has no command {name}.\n{usage}", F::COMMAND);
         return Err(Exit::error(2, message));
     };
     let mismatch = command
@@ -348,7 +353,8 @@ pub fn main<F: Flow>(
         return Err(Exit::error(
             2,
             format!(
-                "run.py {name} takes {wanted} argument{plural}, {names}, but got {}.\n{usage}",
+                "{} {name} takes {wanted} argument{plural}, {names}, but got {}.\n{usage}",
+                F::COMMAND,
                 args.len()
             ),
         ));
@@ -361,5 +367,46 @@ pub fn main<F: Flow>(
             Ok(1)
         }
         Err(Halt::Found(_)) => Err(Exit::error(2, "the walk over the steps did not end.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::output::{Exit, Output, capture};
+    use crate::{check_plan, implement_flow, probe_check, review_flow};
+
+    #[test]
+    fn messages_name_the_skald_commands() {
+        type Run = fn(&[String], &mut Output) -> Result<i32, Exit>;
+        let cases: [(Run, &[&str], &str); 6] = [
+            (
+                implement_flow::run,
+                &[],
+                "skald implement-flow needs a command",
+            ),
+            (
+                implement_flow::run,
+                &["next", "no-such-folder/run.md"],
+                "the RUN_LOG path that skald implement-flow printed",
+            ),
+            (
+                review_flow::run,
+                &[],
+                "skald run-review-flow needs a command",
+            ),
+            (
+                review_flow::run,
+                &["start", "--fix"],
+                "skald run-review-flow start needs exactly one",
+            ),
+            (check_plan::run, &[], "Usage: skald check-plan <plan>"),
+            (probe_check::run, &[], "Usage: skald probe-check <log>"),
+        ];
+        for (run, args, wanted) in cases {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            let stderr = capture(|output| run(&args, output)).output.stderr;
+            assert!(stderr.contains(wanted), "{stderr}");
+            assert!(!stderr.contains(".py"), "{stderr}");
+        }
     }
 }
