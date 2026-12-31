@@ -3,18 +3,17 @@
 
 use std::cell::OnceCell;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead};
 
-use regex_lite::Regex;
+use regex::Regex;
 
 use crate::flow::{
-    self, Command, Core, Flow, Halt, Log, Row, Step, Stop, Visit, Walk, fail, git, git_or_fail,
-    refused, tests_keys,
+    self, Command, Core, Flow, Halt, Log, Row, Skill, Step, StepKind, Stop, Visit, Walk, fail, git,
+    git_or_fail, refused, tests_keys,
 };
-use crate::implement_flow::commit_lines;
 use crate::output::{Exit, Output};
 use crate::paths;
-use crate::text::{ascii, number, re};
+use crate::text::{ascii, decode, number, re};
 
 const USAGE: &str = "Usage:
   run.py start [<target>] [<base>] [--fix] (--work-dir <dir> | --folder <dir>) [--fetch]
@@ -97,17 +96,22 @@ impl Run {
             return None;
         }
         // prepare-review.sh writes the Spec path relative to the physical path of the review
-        // directory. test_header_is_read_by_run_review_flow in tests/test-prepare-review.sh keeps
-        // this pattern in step with that header.
+        // directory.
         let review = self.core.recorded_reviews().into_iter().next()?;
         let folder = paths::real(&paths::join(&self.core.log_dir, &review));
         let lines = flow::review_lines(&folder, "report.md");
-        let mut header = lines.iter().take_while(|line| !line.starts_with("## "));
-        header.find_map(|line| {
-            let found = re!(r"^- \*\*Spec:\*\* `([^`]+)`$").captures(line)?;
-            Some(paths::normalize(&paths::join(&folder, &found[1])))
-        })
+        let spec = header_spec(&lines)?;
+        Some(paths::normalize(&paths::join(&folder, spec)))
     }
+}
+
+/// Returns the path of the Spec line in the header of a review report.
+fn header_spec(lines: &[String]) -> Option<&str> {
+    let mut header = lines.iter().take_while(|line| !line.starts_with("## "));
+    header.find_map(|line| {
+        let found = re!(r"^- \*\*Spec:\*\* `([^`]+)`$").captures(line)?;
+        found.get(1).map(|path| path.as_str())
+    })
 }
 
 impl Flow for Run {
@@ -178,7 +182,7 @@ impl Flow for Run {
             reviews_after: number(&after[0]),
             label: label.to_string(),
             in_place: in_place.is_some(),
-            tree: in_place.unwrap_or_else(|| paths::join(&core.log_dir, "worktree")),
+            tree: in_place.unwrap_or_else(|| flow::worktree_folder(&core.log_dir)),
             reviews: paths::dirname(&core.log_dir).to_string(),
             spec: OnceCell::new(),
             worktree_result: String::new(),
@@ -220,7 +224,10 @@ impl Flow for Run {
 
     fn sequence(&mut self, visit: &mut Visit<Run>) -> Walk<()> {
         let log = self.core.log_file("probe.jsonl");
-        visit(self, Step::new("probe", "probe", vec![("LOG", log)]))?;
+        visit(
+            self,
+            Step::new("probe", StepKind::Probe, vec![("LOG", log)]),
+        )?;
         let rounds = self.rounds();
         let merge_base = self.merge_base.clone();
         if !self.fix {
@@ -232,9 +239,12 @@ impl Flow for Run {
             let folder = self.core.review_folder(label);
             return visit(self, flow::validate_step(self, label, &folder)?);
         }
-        visit(self, Step::new("test-commands", "find-tests", Vec::new()))?;
+        visit(
+            self,
+            Step::new("test-commands", StepKind::FindTests, Vec::new()),
+        )?;
         let suite = tests_keys([self.core.suite()]);
-        visit(self, Step::new("baseline", "run-tests", suite))?;
+        visit(self, Step::new("baseline", StepKind::RunTests, suite))?;
         let check = self.check_label();
         flow::review_loop(self, &rounds, &check, &merge_base, visit)
     }
@@ -245,7 +255,7 @@ impl Flow for Run {
         let target = if self.fix { &self.target } else { &self.start };
         format!(
             "/{} {target} {base} {} {} --label {label}",
-            self.core.skill(0),
+            self.core.skill(Skill::Review),
             self.prompt_option,
             self.work_dir
         )
@@ -295,32 +305,40 @@ impl Flow for Run {
             ),
             format!("Tree: {}.", self.core.log.header("Tree").unwrap_or("")),
         ];
-        let mut section = |title: &str, body: Vec<String>| {
-            lines.extend([String::new(), format!("### {title}"), String::new()]);
-            if body.is_empty() {
-                lines.push("None.".to_string());
-            }
-            lines.extend(body);
-        };
-        section("Reviews", flow::reviews_section(&tables));
+        flow::section(&mut lines, "Reviews", flow::reviews_section(&tables));
         if self.fix {
             // finish may have removed the tree, so git runs in the repository.
-            section("Commits", commit_lines(self, &self.repository)?);
+            flow::section(
+                &mut lines,
+                "Commits",
+                flow::commit_lines(self, &self.repository)?,
+            );
         }
         let label = self.check_label();
         let check = self.core.ok_value(&format!("{label}-review"), "REVIEW");
         let rounds = tables.iter().filter(|table| table.review != check);
-        section("Issues That Need You", flow::issues_section(rounds));
+        flow::section(
+            &mut lines,
+            "Issues That Need You",
+            flow::issues_section(rounds),
+        );
         if self.fix {
-            section("Declined Issues", flow::declined_section(&tables));
+            flow::section(
+                &mut lines,
+                "Declined Issues",
+                flow::declined_section(&tables),
+            );
             let place = format!("on `{}`", self.target);
-            let issues = flow::final_check_issues(self, &label, &place);
-            section("Final Check Issues", issues);
+            let issues = flow::final_check_issues(self, &tables, &label, &place);
+            flow::section(&mut lines, "Final Check Issues", issues);
             let suites = ["baseline", "final-suite"];
-            lines.extend(flow::last_suite_section(&self.core, &suites));
+            let last_suite = flow::last_suite_section(&self.core, &suites);
+            flow::section(&mut lines, "Last Whole-Suite Run", last_suite);
         }
-        lines.extend(flow::costs_section(&self.core));
-        lines.extend(["", "### Worktree", "", &self.worktree_result].map(String::from));
+        let costs = flow::costs_section(&self.core);
+        flow::section(&mut lines, "Child Session Costs", costs);
+        let worktree = vec![self.worktree_result.clone()];
+        flow::section(&mut lines, "Worktree", worktree);
         if self.fix {
             lines.extend(["", "Nothing was pushed or merged."].map(String::from));
         }
@@ -510,6 +528,14 @@ fn check_safe(what: &str, value: &str) -> Walk<()> {
     ))
 }
 
+/// Quotes `word` for a shell command, by the rule of Python's `shlex.quote`.
+fn shell_quote(word: &str) -> String {
+    if re!(r"^[A-Za-z0-9_@%+=:,./-]+$").is_match(word) {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', r#"'"'"'"#))
+}
+
 /// Tells whether `path` is `folder` or lies under it. Both MUST be real paths.
 fn is_inside(path: &str, folder: &str) -> bool {
     let folder = folder.trim_end_matches('/');
@@ -588,9 +614,12 @@ fn find_run(reviews: &str, name: &str) -> Walk<Option<String>> {
     found.sort();
     let title = format!("# {}: {name}", Run::TITLE);
     for (_, path) in found.into_iter().rev() {
-        let bytes = fs::read(paths::os(&path)).map_err(|err| unusable(&path, &err))?;
-        let text = crate::text::decode(&bytes);
-        if text.split('\n').next() == Some(&title) {
+        let mut line = Vec::new();
+        fs::File::open(paths::os(&path))
+            .and_then(|file| io::BufReader::new(file).read_until(b'\n', &mut line))
+            .map_err(|err| unusable(&path, &err))?;
+        let line = line.strip_suffix(b"\n").unwrap_or(&line);
+        if decode(line) == title {
             return Ok(Some(path));
         }
     }
@@ -619,7 +648,8 @@ fn print_start(run: &Run, resumed: &str, output: &mut Output) {
 /// last recorded commit.
 fn check_tree(run: &Run) -> Walk<Option<Stop>> {
     let noun = if run.in_place { "tree" } else { "worktree" };
-    let (tree, target, repository) = (&run.tree, &run.target, &run.repository);
+    let (tree, target) = (&run.tree, &run.target);
+    let repository = shell_quote(&run.repository);
     let args = [
         "rev-parse",
         "--show-toplevel",
@@ -778,7 +808,7 @@ fn fix_tree(cwd: &str, target: &Target, trees: &[Tree]) -> Walk<Option<String>> 
         return refused(format!(
             "the target branch {name} is still registered to the tree {path}, which no longer \
              exists. Run git -C {} worktree prune, then start again",
-            trees[0].path
+            shell_quote(&trees[0].path)
         ));
     }
     let top = git(cwd, &["rev-parse", "--show-toplevel"])?;
@@ -850,8 +880,9 @@ fn check_new(
             let mut found = None;
             for name in ["main", "master"] {
                 let full = format!("refs/heads/{name}");
-                if found.is_none() && is_ref(repository, &full)? {
+                if is_ref(repository, &full)? {
                     found = Some((name.to_string(), Some(full)));
+                    break;
                 }
             }
             match found {
@@ -940,7 +971,7 @@ fn make_run_folder(reviews: &str, label: &str) -> Walk<String> {
             Err(err) => return Err(unusable(&folder, &err)),
         }
     };
-    let logs = paths::join(&folder, "logs");
+    let logs = flow::logs_folder(&folder);
     fs::create_dir(paths::os(&logs)).map_err(|err| unusable(&logs, &err))?;
     Ok(folder)
 }
@@ -950,19 +981,22 @@ fn create(repository: &str, new: &NewRun, reviews: &str, options: &Options) -> W
     let (name, commit) = (&new.target.name, &new.commit);
     let label = target_label(repository, &new.target, commit)?;
     let folder = make_run_folder(reviews, &label)?;
-    let tree = paths::join(&folder, "worktree");
-    let mut add = vec!["worktree", "add", "--quiet"];
-    let tree_line = if !options.fix {
-        add.extend(["--detach", &tree, commit]);
-        format!("`worktree/`, detached at `{commit}`")
+    let tree = flow::worktree_folder(&folder);
+    let (tree_line, add_args) = if !options.fix {
+        (
+            format!("`worktree/`, detached at `{commit}`"),
+            Some(vec!["--detach", &tree, commit]),
+        )
     } else if let Some(in_place) = &new.in_place {
-        add.clear();
-        format!("in place, at `{in_place}`")
+        (format!("in place, at `{in_place}`"), None)
     } else {
-        add.extend([tree.as_str(), name]);
-        format!("`worktree/` on `{name}`")
+        (
+            format!("`worktree/` on `{name}`"),
+            Some(vec![tree.as_str(), name]),
+        )
     };
-    if !add.is_empty() {
+    if let Some(args) = add_args {
+        let add = [vec!["worktree", "add", "--quiet"], args].concat();
         let added = git(repository, &add)?;
         if !added.ok() {
             let _ = fs::remove_dir_all(paths::os(&folder));
@@ -998,6 +1032,13 @@ fn create(repository: &str, new: &NewRun, reviews: &str, options: &Options) -> W
 /// Resumes the newest unfinished run of the target in the reviews folder, or starts a new one.
 fn command_start(args: &[String], output: &mut Output) -> Walk<i32> {
     let mut options = parse_start(args)?;
+    // paths::current_dir answers "/" for a folder that it cannot read.
+    std::env::current_dir().map_err(|err| {
+        fail(format!(
+            "the current folder is gone or cannot be read: {}.",
+            paths::reason(&err)
+        ))
+    })?;
     options.folder = paths::absolute(&options.folder);
     let cwd = paths::current_dir();
     check_safe("folder path", &options.folder)?;
@@ -1037,9 +1078,39 @@ fn command_start(args: &[String], output: &mut Output) -> Walk<i32> {
 pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let own = [Command {
         name: "start",
-        wanted: None,
-        names: "the target, the base, and the options",
+        arguments: None,
         run: command_start,
     }];
     flow::main::<Run>(&own, USAGE, args, output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_spec_reads_the_line_that_prepare_review_writes() {
+        let script = include_str!("../../../skills/deep-review/scripts/prepare-review.sh");
+        let start = script.find("header_path() {").expect("header_path");
+        let end = start
+            + script[start..]
+                .find("\n}\n")
+                .expect("the end of header_path")
+            + 3;
+        let line = script
+            .lines()
+            .find(|line| line.starts_with("echo \"- **Spec:** "))
+            .expect("the Spec line");
+        let program = format!(
+            "relative_to() {{ echo ../spec.md; }}\nSPEC_PATH=/spec.md\nREVIEW_DIR=/review\n{}{line}",
+            &script[start..end]
+        );
+        let done = std::process::Command::new("bash")
+            .args(["-c", &program])
+            .output()
+            .expect("bash runs");
+        let written = String::from_utf8(done.stdout).expect("UTF-8 output");
+        let lines: Vec<String> = written.lines().map(str::to_string).collect();
+        assert_eq!(header_spec(&lines), Some("../spec.md"), "{written}");
+    }
 }

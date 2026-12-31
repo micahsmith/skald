@@ -118,6 +118,35 @@ test_status_matches_a_fresh_render_after_each_command() {
   golden_session check_fresh_render
 }
 
+# Validates a review with two issues, and writes a return that rejects SEC-1.
+one_verdict_waiting() {
+  setup_repo
+  write_report "[SEC-1]|One|Major" "[SEC-2]|Two|Major"
+  run triage validate "$D"
+  assert_status 0
+  verdict SEC-1 rejected
+}
+
+test_status_is_current_after_a_batch_with_a_rejected_return() {
+  one_verdict_waiting
+  verdict SEC-2 bogus
+  run triage ingest "$D"
+  assert_status 3
+  last_step="triage ingest"
+  check_fresh_render
+}
+
+test_status_is_current_after_an_ingest_that_stops_on_an_error() {
+  one_verdict_waiting
+  verdict SEC-2 rejected
+  chmod 000 "$D/returns/SEC-2.txt"
+  run triage ingest "$D"
+  assert_status 1
+  chmod 600 "$D/returns/SEC-2.txt"
+  last_step="triage ingest"
+  check_fresh_render
+}
+
 test_stage_validating() {
   setup_repo
   write_report "[SEC-1]|One|Major" "[SEC-2]|Two|Major"

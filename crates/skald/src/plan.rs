@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::rc::Rc;
 
-use regex_lite::Regex;
+use regex::Regex;
 
 use crate::output::Exit;
 use crate::paths;
-use crate::text::{number, re, split_lines, unix_newlines};
+use crate::text::{decode, number, re, split_lines, unix_newlines};
 
 pub const HEADER_LABELS: [(&str, &str); 3] = [
     ("Goal", "**Goal.**"),
@@ -16,13 +16,16 @@ pub const HEADER_LABELS: [(&str, &str); 3] = [
     ("Start branch", "**Start branch.**"),
 ];
 
-pub fn link_pattern() -> &'static Regex {
-    re!(r"^\[[^\]]*\]\(([^()\s]+)\)$")
+fn link_pattern() -> &'static Regex {
+    re!(r"\[[^\]]*\]\(([^()\s]+)\)")
 }
 
 /// Returns the path of a value that is one Markdown link and nothing else.
 pub fn link_target(value: &str) -> Option<&str> {
     let captures = link_pattern().captures(value)?;
+    if captures[0].len() != value.len() {
+        return None;
+    }
     captures.get(1).map(|target| target.as_str())
 }
 
@@ -180,10 +183,8 @@ pub struct Entry {
 impl Entry {
     fn add_body_line(&mut self, number: usize, line: &str) {
         let field = line.strip_prefix("- **").and_then(|rest| {
-            let names = self.kind.fields().iter();
-            names
-                .filter_map(|name| Some((*name, rest.strip_prefix(name)?.strip_prefix(".**")?)))
-                .next()
+            let mut names = self.kind.fields().iter();
+            names.find_map(|name| Some((*name, rest.strip_prefix(name)?.strip_prefix(".**")?)))
         });
         if let Some((name, value)) = field {
             if self.fields.contains_key(name) {
@@ -286,20 +287,21 @@ pub fn read_plan(path: &str) -> Result<String, Exit> {
             ),
         )
     })?;
-    let text = String::from_utf8(bytes).map_err(|_| {
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
         Exit::error(
             2,
             format!("cannot read the plan {path}, because it is not UTF-8 text. Save it as UTF-8."),
         )
     })?;
-    Ok(unix_newlines(&text))
+    Ok(unix_newlines(&decode(text.as_bytes())))
 }
 
 /// Reads a file that a link names. The error is the reason that it cannot be read.
 fn read_linked(name: &str, rank: usize) -> Result<Rc<Source>, String> {
     let bytes = fs::read(paths::os(name)).map_err(|err| paths::reason(&err))?;
-    let text = String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
-    Ok(Rc::new(Source::new(name, rank, &unix_newlines(&text))))
+    let text = std::str::from_utf8(&bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
+    let text = unix_newlines(&decode(text.as_bytes()));
+    Ok(Rc::new(Source::new(name, rank, &text)))
 }
 
 pub fn is_section_end(line: &str) -> bool {
@@ -515,7 +517,7 @@ pub fn read_tier_files(plan: &Source, problems: &mut Problems) -> Vec<TierFile> 
     let mut files: Vec<TierFile> = Vec::new();
     let mut seen = HashSet::new();
     for (line_number, line) in plan.all() {
-        for link in re!(r"\[[^\]]*\]\(([^()\s]+)\)").captures_iter(line) {
+        for link in link_pattern().captures_iter(line) {
             let target = &link[1];
             let tier_file = re!(r"^plan-[0-9]{4}-[0-9]{2}-[0-9]{2}-t([0-9]+)\.md$");
             let Some(found) = tier_file.captures(paths::basename(target)) else {
@@ -579,9 +581,12 @@ pub fn load(path: &str) -> Result<Plan, Exit> {
     if files.is_empty() {
         read_tiers(&plan, &mut tiers);
     }
-    let title: String = plan.line(0).unwrap_or("").chars().skip(8).collect();
+    let title = plan
+        .line(0)
+        .and_then(|line| line.strip_prefix("# Plan: "))
+        .unwrap_or("");
     Ok(Plan {
-        title: clean(&title),
+        title: clean(title),
         goal: value("Goal", ""),
         spec_value: value("Spec", "None"),
         start_branch: value("Start branch", ""),
@@ -591,4 +596,21 @@ pub fn load(path: &str) -> Result<Plan, Exit> {
             .collect(),
         tiers,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_target_takes_only_a_value_that_is_one_link() {
+        assert_eq!(link_target("[spec](spec.md)"), Some("spec.md"));
+        for value in [
+            "see [spec](spec.md)",
+            "[spec](spec.md) and more",
+            "[a](a.md) [b](b.md)",
+        ] {
+            assert_eq!(link_target(value), None, "{value}");
+        }
+    }
 }

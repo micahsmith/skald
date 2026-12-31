@@ -3,18 +3,18 @@
 use std::env;
 use std::fs;
 
-use crate::flow::SKILLS;
+use crate::flow::Skill;
 use crate::json::Json;
 use crate::output::{Exit, Output};
 use crate::paths;
-use crate::text::from_os;
+use crate::text::{decode, from_os};
 
 /// Returns the texts that the skill's SKILL.md MUST hold, or the probe refuses the skill as
 /// outdated: every option that a flow passes to the skill, and a word for a behavior that no option
 /// shows.
-fn required_texts(skill: &str) -> &'static [&'static str] {
+fn required_texts(skill: Skill) -> &'static [&'static str] {
     match skill {
-        "deep-review" => &[
+        Skill::Review => &[
             "--work-dir",
             "--base",
             "--spec",
@@ -24,23 +24,23 @@ fn required_texts(skill: &str) -> &'static [&'static str] {
             "--focus",
             "--no-fetch",
         ],
-        "validate-review" => &["unchecked"],
-        _ => &["--auto", "--min-sev", "--leave-choices", "declined"],
+        Skill::Validate => &["unchecked"],
+        Skill::Fix => &["--auto", "--min-sev", "--leave-choices", "declined"],
     }
 }
 
 fn read(path: &str) -> Option<String> {
     let bytes = fs::read(paths::os(path)).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(decode(String::from_utf8_lossy(&bytes).as_bytes()))
 }
 
 fn is_event(event: &Json, kind: &str) -> bool {
     event.text("type") == Some(kind)
 }
 
-/// Finds the names of the review skills that the child lists, and adds a reason for each one that is
-/// missing or ambiguous.
-fn find_skills(init: &Json, reasons: &mut Vec<String>) -> Vec<String> {
+/// Finds the names of the review skills that the child lists, and adds a reason for each one that
+/// is missing or ambiguous.
+fn find_skills(init: &Json, reasons: &mut Vec<String>) -> Vec<(Skill, String)> {
     let names: Vec<&str> = init
         .list("skills")
         .iter()
@@ -50,7 +50,8 @@ fn find_skills(init: &Json, reasons: &mut Vec<String>) -> Vec<String> {
         })
         .collect();
     let mut found = Vec::new();
-    for skill in SKILLS {
+    for wanted in Skill::ALL {
+        let skill = wanted.name();
         let suffix = format!(":{skill}");
         let prefixed: Vec<&str> = names
             .iter()
@@ -58,8 +59,8 @@ fn find_skills(init: &Json, reasons: &mut Vec<String>) -> Vec<String> {
             .filter(|name| name.ends_with(&suffix))
             .collect();
         match prefixed[..] {
-            _ if names.contains(&skill) => found.push(skill.to_string()),
-            [name] => found.push(name.to_string()),
+            _ if names.contains(&skill) => found.push((wanted, skill.to_string())),
+            [name] => found.push((wanted, name.to_string())),
             [] => reasons.push(format!(
                 "the child lacks the {skill} skill. Install it where a session in the worktree \
                  loads it."
@@ -73,8 +74,8 @@ fn find_skills(init: &Json, reasons: &mut Vec<String>) -> Vec<String> {
     found
 }
 
-/// Returns the folders that may hold the SKILL.md of a skill. The init event names no skill file. It
-/// gives the path of each plugin, but for a bare skill it does not say which copy wins.
+/// Returns the folders that may hold the SKILL.md of a skill. The init event names no skill file.
+/// It gives the path of each plugin, but for a bare skill it does not say which copy wins.
 fn skill_roots(init: &Json, prefix: &str, worktree: &str) -> Vec<String> {
     if prefix.is_empty() {
         let config = env::var_os("CLAUDE_CONFIG_DIR").filter(|folder| !folder.is_empty());
@@ -97,10 +98,10 @@ fn skill_roots(init: &Json, prefix: &str, worktree: &str) -> Vec<String> {
 
 /// Returns the reason that the skill is outdated, if it is. The check reads the whole SKILL.md,
 /// because argument hints do not change with every new behavior.
-fn outdated(init: &Json, name: &str, worktree: &str) -> Option<String> {
-    let (prefix, skill) = name.rsplit_once(':').unwrap_or(("", name));
+fn outdated(init: &Json, skill: Skill, name: &str, worktree: &str) -> Option<String> {
+    let prefix = name.rsplit_once(':').map_or("", |(prefix, _)| prefix);
     for root in skill_roots(init, prefix, worktree) {
-        let Some(text) = read(&format!("{root}/skills/{skill}/SKILL.md")) else {
+        let Some(text) = read(&format!("{root}/skills/{}/SKILL.md", skill.name())) else {
             continue;
         };
         let missing: Vec<&str> = required_texts(skill)
@@ -131,8 +132,8 @@ fn shell_commands(events: &[Json]) -> Vec<&str> {
         .collect()
 }
 
-/// Prints one SKILL: line per required skill and returns 0, or prints one REASON: line per cause and
-/// returns 1.
+/// Prints one SKILL: line per required skill and returns 0, or prints one REASON: line per cause
+/// and returns 1.
 pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let usage = "Usage: probe_check.py <log> <child-status> <worktree>";
     let [log, status, worktree] = args else {
@@ -161,7 +162,8 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
         Some(init) => {
             found = find_skills(init, &mut reasons);
             let names = found.iter();
-            reasons.extend(names.filter_map(|name| outdated(init, name, worktree)));
+            reasons
+                .extend(names.filter_map(|(skill, name)| outdated(init, *skill, name, worktree)));
         }
     }
 
@@ -198,15 +200,15 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     }
 
     if reasons.is_empty() {
-        for name in found {
+        for (_, name) in found {
             output.print(format!("SKILL: {name}"));
         }
         return Ok(0);
     }
-    let mut hint =
+    let mut hint = String::from(
         "Check the permissions and additionalDirectories settings that a session in the \
-                    worktree loads."
-            .to_string();
+         worktree loads.",
+    );
     if !paths::exists(&paths::join(worktree, ".claude/settings.local.json")) {
         hint.push_str(
             " The git-ignored .claude/settings.local.json is absent from the worktree, so its \
@@ -218,4 +220,22 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
         output.print(format!("REASON: {reason}"));
     }
     Ok(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process;
+
+    use super::*;
+    use crate::text::encode;
+
+    #[test]
+    fn read_keeps_a_character_that_looks_like_an_escaped_byte() {
+        let file = env::temp_dir().join(format!("skald-probe-read-{}", process::id()));
+        let path = from_os(file.as_os_str());
+        fs::write(&file, "a\u{10FFC3}b").unwrap();
+        let text = read(&path);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(encode(&text.unwrap()), "a\u{10FFC3}b".as_bytes());
+    }
 }

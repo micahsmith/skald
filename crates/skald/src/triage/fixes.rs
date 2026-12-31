@@ -1,7 +1,9 @@
 //! fixes.md, which holds the status of the fix of each issue.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
+use super::FixOptions;
 use super::document::{Block, Document, Form, Return, Row, Table};
 use super::format::{
     bad_path, code_spans, die, escape, find_ids, flat, normalize_paths, or_dash, rank,
@@ -125,13 +127,8 @@ impl Fixes {
     }
 
     /// Adds a row for each issue that has a verdict and no row. An issue below `floor` gets none.
-    pub fn extend(
-        &mut self,
-        validation: &Validation,
-        auto: bool,
-        leave_choices: bool,
-        floor: Option<&str>,
-    ) -> Result<(), Exit> {
+    pub fn extend(&mut self, validation: &Validation, options: &FixOptions) -> Result<(), Exit> {
+        let floor = options.floor.as_deref();
         for found in &validation.table().rows {
             let ids = split_ids(found.get("id"));
             if found.get("verdict") == "open"
@@ -140,12 +137,12 @@ impl Fixes {
             {
                 continue;
             }
-            let recommended = if leave_choices {
+            let recommended = if options.leave_choices {
                 ""
             } else {
                 recommended_letter(validation.table().value(ids[0], "Recommend"))
             };
-            let (status, letter) = first_status(found, auto, recommended);
+            let (status, letter) = first_status(found, options.auto, recommended);
             let decision = letter.map_or("—".to_string(), |letter| format!("auto: {letter}"));
             let index = self.table.add_row(vec![
                 found.get("id").to_string(),
@@ -190,13 +187,29 @@ impl Fixes {
 
     /// Queues each row whose fixer never returned.
     pub fn reset_stale(&mut self) -> Result<(), Exit> {
+        let mut unmarked = Vec::new();
         for index in 0..self.table.rows.len() {
             if self.table.rows[index].get("status") != "in-progress" {
                 continue;
             }
             self.set_status(index, "queued", "", "");
-            let row = &mut self.table.rows[index];
-            if !row.get("note").contains(PARTIAL) && changed(&row.files()?)? {
+            let row = &self.table.rows[index];
+            if !row.get("note").contains(PARTIAL) {
+                unmarked.push((index, row.files()?));
+            }
+        }
+        let all = unmarked.iter().flat_map(|(_, files)| files.clone());
+        let changes = changed(&all.collect())?;
+        for (index, files) in unmarked {
+            // A failed git status marks the row, because the note is only a warning.
+            let dirty = match &changes {
+                Some(paths) => paths
+                    .iter()
+                    .any(|path| files.iter().any(|file| Path::new(path).starts_with(file))),
+                None => !files.is_empty(),
+            };
+            if dirty {
+                let row = &mut self.table.rows[index];
                 let note = note_prefix(row) + PARTIAL;
                 row.set("note", note);
             }
@@ -213,7 +226,7 @@ impl Fixes {
             "Discuss:",
             "Queued:",
         ];
-        let mut parts: [Vec<&Row>; 5] = Default::default();
+        let mut parts: Vec<(&str, &Row)> = Vec::new();
         let (mut fixed, mut skipped) = (0, 0);
         for row in &self.table.rows {
             let found = validation.table().row(first_id(row.get("id")));
@@ -227,19 +240,24 @@ impl Fixes {
                     skipped += 1;
                     continue;
                 }
-                "awaiting-decision" if is_design_level(found) => 3,
+                "awaiting-decision" if is_design_level(found) => "Discuss:",
                 "awaiting-decision" => match judgment {
-                    "mechanical" => 0,
-                    "choice" => 1,
-                    _ => 3,
+                    "mechanical" => "Approvals:",
+                    "choice" => "Choices:",
+                    _ => "Discuss:",
                 },
-                "rejected" | "unclear" | "blocked" | "declined" => 2,
-                "queued" => 4,
+                "rejected" | "unclear" | "blocked" | "declined" => "Not Fixed:",
+                "queued" => "Queued:",
                 _ => continue,
             };
-            parts[part].push(row);
+            parts.push((part, row));
         }
-        for (label, rows) in LABELS.iter().zip(parts) {
+        for label in LABELS {
+            let rows: Vec<&Row> = parts
+                .iter()
+                .filter(|(part, _)| *part == label)
+                .map(|&(_, row)| row)
+                .collect();
             if rows.is_empty() {
                 continue;
             }
@@ -313,9 +331,13 @@ impl Fixes {
             .collect()
     }
 
-    /// Returns the queued rows in units. Rows that name each other in a Group line share a unit, and
-    /// so do rows with the same files whose fixer may decline them.
-    fn queued_units(&self, validation: &Validation) -> Result<Vec<Vec<usize>>, Exit> {
+    /// Returns the queued rows in units. Rows that name each other in a Group line share a unit,
+    /// and so do rows with the same files whose fixer may decline them.
+    fn queued_units(
+        &self,
+        validation: &Validation,
+        row_files: &HashMap<usize, BTreeSet<String>>,
+    ) -> Vec<Vec<usize>> {
         let queued = self.with_status("queued");
         let mut units = Units::new(&queued);
         for index in &queued {
@@ -328,10 +350,10 @@ impl Fixes {
                 }
             }
         }
-        let mut open_with: HashMap<BTreeSet<String>, usize> = HashMap::new();
+        let mut open_with: HashMap<&BTreeSet<String>, usize> = HashMap::new();
         for index in &queued {
             let row = &self.table.rows[*index];
-            let files = row.files()?;
+            let files = &row_files[index];
             // A row without files runs alone, so it joins no other row here.
             if files.is_empty() || !may_decline(row, validation) {
                 continue;
@@ -358,7 +380,7 @@ impl Fixes {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// Returns up to `free` units that share no file with a running fixer or with each other.
@@ -372,17 +394,20 @@ impl Fixes {
             }
             busy.extend(files);
         }
+        let mut row_files = HashMap::new();
+        for index in self.with_status("queued") {
+            row_files.insert(index, self.table.rows[index].files()?);
+        }
         let mut chosen: Vec<Vec<usize>> = Vec::new();
-        for unit in self.queued_units(validation)? {
+        for unit in self.queued_units(validation, &row_files) {
             if chosen.len() as u64 == free {
                 break;
             }
             let mut files = BTreeSet::new();
             let mut unknown = false;
             for index in &unit {
-                let row_files = self.table.rows[*index].files()?;
-                unknown |= row_files.is_empty();
-                files.extend(row_files);
+                unknown |= row_files[index].is_empty();
+                files.extend(row_files[index].iter().cloned());
             }
             if unknown {
                 if running.is_empty() && chosen.is_empty() {

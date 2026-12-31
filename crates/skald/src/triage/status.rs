@@ -32,22 +32,35 @@ pub fn first_id(cell: &str) -> &str {
 
 /// Returns the policy of the issue whose ID cell is `ids`.
 pub fn policy(ids: &str) -> &'static str {
-    let index = split_ids(ids)
+    let raised: Vec<&str> = split_ids(ids)
         .iter()
         .map(|id| match id.split('-').next() {
-            Some("DES") => 1,
-            Some("PERF") => 2,
-            Some("STY") => 3,
-            _ => 0,
+            Some("DES") => "design",
+            Some("PERF") => "performance",
+            Some("STY") => "style",
+            _ => "behavior",
         })
-        .min();
-    super::POLICIES[index.unwrap_or(0)]
+        .collect();
+    super::POLICIES
+        .into_iter()
+        .find(|name| raised.contains(name))
+        .unwrap_or("behavior")
 }
 
 /// Tells whether the fix of a validation row departs from the spec or the plan, or is a design
 /// decision.
 pub fn is_design_level(row: Option<&Row>) -> bool {
-    row.is_some_and(|row| row.get("deviates") == "yes" || row.get("judgment") == "design")
+    row.is_some_and(|row| design_level(row.get("deviates"), row.get("judgment")))
+}
+
+/// The rule of `is_design_level`, for the two cells of any validation row.
+pub fn design_level(deviates: &str, judgment: &str) -> bool {
+    deviates == "yes" || judgment == "design"
+}
+
+/// Tells whether an issue with the verdict is ready to fix.
+pub fn is_ready(verdict: &str) -> bool {
+    verdict == "unchecked" || verdict.starts_with("confirmed")
 }
 
 /// Returns the first fixes.md status for a validation row, and the option letter that `auto`
@@ -57,7 +70,7 @@ pub fn first_status<'a>(row: &'a Row, auto: bool, letter: &'a str) -> (&'a str, 
     if verdict == "unchecked" {
         return ("queued", None);
     }
-    if !verdict.starts_with("confirmed") {
+    if !is_ready(verdict) {
         return (verdict, None);
     }
     if is_design_level(Some(row)) {
@@ -79,15 +92,24 @@ pub fn shown_status<'a>(row: Option<&'a Row>, fixes_row: Option<&'a Row>) -> &'a
     if let Some(fixes_row) = fixes_row {
         return fixes_row.get("status");
     }
-    match row.map_or("open", |row| row.get("verdict")) {
-        verdict @ ("open" | "rejected" | "unclear" | "unchecked") => verdict,
+    status_without_fix(row.map_or("open", |row| row.get("verdict")))
+}
+
+/// Returns the shown status of an issue that has no fixes row.
+pub fn status_without_fix(verdict: &str) -> &str {
+    match verdict {
+        "open" | "rejected" | "unclear" | "unchecked" => verdict,
         _ => "validated",
     }
 }
 
+/// Tells whether the shown status alone shows that the issue needs the user.
+pub fn status_needs_user(status: &str) -> bool {
+    matches!(status, "awaiting-decision" | "blocked" | "unclear")
+}
+
 pub fn needs_you(row: Option<&Row>, shown: &str) -> bool {
-    matches!(shown, "awaiting-decision" | "blocked" | "unclear")
-        || (shown == "validated" && row.is_some_and(needs_decision))
+    status_needs_user(shown) || (shown == "validated" && row.is_some_and(needs_decision))
 }
 
 /// One issue of report.md, with its rows.
@@ -108,9 +130,7 @@ impl Issue<'_> {
         let (validation, fixes) = (validation.table(), fixes.table());
         let is = |column: &str, value: &str| self.row.is_some_and(|row| row.get(column) == value);
         match self.shown {
-            "awaiting-decision" | "validated"
-                if self.shown == "awaiting-decision" || self.needs_you() =>
-            {
+            "awaiting-decision" | "validated" if self.needs_you() => {
                 if is("judgment", "choice") {
                     return format!(
                         "options: {}; recommend: {}",
@@ -263,4 +283,37 @@ pub fn render_status(folder: &str) -> Result<bool, Exit> {
     };
     save(&path, &lines.join("\n"), old.as_deref())?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::FOCUS;
+
+    #[test]
+    fn focus_holds_each_prefix_of_deep_review_but_style_and_performance() {
+        let skill = include_str!("../../../../skills/deep-review/SKILL.md");
+        let prefixes: Vec<&str> = skill
+            .lines()
+            .skip_while(|line| *line != "## Issue Format")
+            .skip(1)
+            .take_while(|line| !line.starts_with("## "))
+            .filter_map(|line| Some(line.strip_prefix("- `")?.split_once("` for ")?.0))
+            .collect();
+        for (prefix, expected) in [("DES", "design"), ("PERF", "performance"), ("STY", "style")] {
+            assert!(
+                prefixes.contains(&prefix),
+                "{prefix} is not in {prefixes:?}"
+            );
+            assert_eq!(policy(&format!("{prefix}-1")), expected);
+        }
+        let mut focused: Vec<&str> = prefixes
+            .into_iter()
+            .filter(|prefix| !matches!(policy(&format!("{prefix}-1")), "style" | "performance"))
+            .collect();
+        focused.sort_unstable();
+        let mut focus: Vec<&str> = FOCUS.split('+').collect();
+        focus.sort_unstable();
+        assert_eq!(focused, focus);
+    }
 }

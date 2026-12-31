@@ -5,9 +5,9 @@ use std::process::Command;
 
 use crate::Error;
 
-/// Runs the Rust tests in `root`, and then the Bash tests against the Python scripts and against the
-/// skald binary. Every part runs, even after an earlier part
-/// fails. The error names each failed part.
+/// Runs the Rust tests in `root`, and then the Bash tests against the Python scripts and against
+/// the skald binary. Every part runs, even after an earlier part fails. The error names each failed
+/// part.
 pub fn test(root: &Path) -> Result<(), Error> {
     let steps = vec![
         step("cargo test", || {

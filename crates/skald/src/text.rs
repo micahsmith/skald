@@ -120,8 +120,8 @@ pub fn number(digits: &str) -> u64 {
 /// Compiles a pattern once, and returns it.
 macro_rules! re {
     ($pattern:expr) => {{
-        static PATTERN: std::sync::LazyLock<regex_lite::Regex> =
-            std::sync::LazyLock::new(|| regex_lite::Regex::new($pattern).expect("a valid pattern"));
+        static PATTERN: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("a valid pattern"));
         &*PATTERN
     }};
 }

@@ -1,36 +1,32 @@
-//! The sections of the Final Batch. Each function returns the lines of its section, after its
-//! heading.
+//! The sections of the Final Batch. `section` writes a heading, and the functions for one section
+//! return only its body.
 
 use std::collections::HashMap;
 
-use super::review_files::{
-    Cells, SEVERITIES, fix_rows, is_below_major, needs_you, rank, review_table, summary,
-};
-use super::{Core, Flow};
+use super::review_files::{Cells, fix_rows, is_below_major, needs_you, review_table, summary};
+use super::{Core, Flow, Skill, Walk, git_or_fail};
 use crate::paths;
+use crate::triage::{SEVERITIES, VERDICTS, is_ready, rank, status_needs_user, status_without_fix};
 
-const VERDICTS: [&str; 6] = [
-    "open",
-    "confirmed",
-    "confirmed-alt",
-    "rejected",
-    "unclear",
-    "unchecked",
-];
-
-/// Tells whether an issue with the verdict is ready to fix.
-fn is_ready(verdict: &str) -> bool {
-    matches!(verdict, "confirmed" | "confirmed-alt" | "unchecked")
+pub fn section(lines: &mut Vec<String>, title: &str, body: Vec<String>) {
+    lines.extend([String::new(), format!("### {title}"), String::new()]);
+    if body.is_empty() {
+        lines.push("None.".to_string());
+    }
+    lines.extend(body);
 }
 
-fn or_none(mut lines: Vec<String>) -> Vec<String> {
+fn without_last_blank(mut lines: Vec<String>) -> Vec<String> {
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
-    if lines.is_empty() {
-        lines.push("None.".to_string());
-    }
     lines
+}
+
+pub fn commit_lines<F: Flow>(run: &F, folder: &str) -> Walk<Vec<String>> {
+    let range = format!("{}..{}", run.start(), run.last_commit());
+    let log = git_or_fail(folder, &["log", "--reverse", "--format=- `%h` %s", &range])?;
+    Ok(log.lines().map(str::to_string).collect())
 }
 
 /// Returns a link to the status.md of the review, and a blank line.
@@ -57,12 +53,12 @@ pub fn rows_below_major(core: &Core) -> Vec<String> {
             lines.push(String::new());
         }
     }
-    or_none(lines)
+    without_last_blank(lines)
 }
 
 /// The rows of one review.
 pub struct ReviewTables {
-    /// The REVIEW value.
+    /// The REVIEW value, a path relative to the folder of the run log.
     pub review: String,
     pub validation: Vec<Cells>,
     pub fixes: Vec<Cells>,
@@ -104,24 +100,19 @@ pub fn declined_section(tables: &[ReviewTables]) -> Vec<String> {
             lines.push(String::new());
         }
     }
-    or_none(lines)
+    without_last_blank(lines)
 }
 
-/// Returns the section with its heading. The newest row of `steps` always belongs to a passed step,
-/// because the batch comes only after every step passed.
+/// The newest row of `steps` always belongs to a passed step, because the batch comes only after
+/// every step passed.
 pub fn last_suite_section(core: &Core, steps: &[&str]) -> Vec<String> {
     let mut rows = core.log.rows.iter();
     let suite = rows.rfind(|row| steps.contains(&row.step.as_str()));
-    let suite = suite.map_or("None.".to_string(), |row| format!("{}: ok", row.step));
-    vec![
-        String::new(),
-        "### Last Whole-Suite Run".to_string(),
-        String::new(),
-        suite,
-    ]
+    let suite = suite.map(|row| format!("{}: ok", row.step));
+    suite.into_iter().collect()
 }
 
-/// Returns the section with its heading, from every child row, failed attempts included. Costs are
+/// Returns the costs of every child row, failed attempts included. Costs are
 /// grouped by the last word of the step ID, such as review.
 pub fn costs_section(core: &Core) -> Vec<String> {
     let mut costs: Vec<(String, Vec<Option<f64>>)> = Vec::new();
@@ -151,15 +142,10 @@ pub fn costs_section(core: &Core) -> Vec<String> {
             values.len()
         )
     };
-    let mut lines = vec![
-        String::new(),
-        "### Child Session Costs".to_string(),
-        String::new(),
-    ];
     if costs.is_empty() {
-        lines.push("None recorded.".to_string());
-        return lines;
+        return vec!["None recorded.".to_string()];
     }
+    let mut lines = Vec::new();
     for (kind, values) in &costs {
         lines.push(format!("- {kind}: {}", total(values)));
     }
@@ -170,14 +156,20 @@ pub fn costs_section(core: &Core) -> Vec<String> {
 
 /// Returns the confirmed, unclear, and unchecked issues at Major or above of the review of `label`,
 /// and the command that fixes them, which ends with `place`.
-pub fn final_check_issues<F: Flow>(run: &F, label: &str, place: &str) -> Vec<String> {
+pub fn final_check_issues<F: Flow>(
+    run: &F,
+    tables: &[ReviewTables],
+    label: &str,
+    place: &str,
+) -> Vec<String> {
     let core = run.core();
     let review = core.ok_value(&format!("{label}-review"), "REVIEW");
     if review.is_empty() {
-        return or_none(Vec::new());
+        return Vec::new();
     }
     let folder = core.review_folder(label);
-    let mut rows = review_table(&folder, "validation.md");
+    let checked = tables.iter().filter(|table| table.review == review);
+    let mut rows: Vec<&Cells> = checked.flat_map(|table| &table.validation).collect();
     rows.sort_by_key(|row| !row.is_design_level());
     let issues: Vec<String> = rows
         .iter()
@@ -194,12 +186,12 @@ pub fn final_check_issues<F: Flow>(run: &F, label: &str, place: &str) -> Vec<Str
         })
         .collect();
     if issues.is_empty() {
-        return or_none(Vec::new());
+        return Vec::new();
     }
     let mut lines = status_link(&review).to_vec();
     lines.extend(issues);
     lines.push(String::new());
-    lines.push(format!("Run /{} {folder} {place}.", core.skill(2)));
+    lines.push(format!("Run /{} {folder} {place}.", core.skill(Skill::Fix)));
     lines
 }
 
@@ -210,7 +202,7 @@ pub fn reviews_section(tables: &[ReviewTables]) -> Vec<String> {
         let counts = review_counts(&table.validation);
         format!("- [{name}]({review}/status.md): {counts}")
     });
-    or_none(lines.collect())
+    lines.collect()
 }
 
 /// Returns the nonzero counts of a review's issues by severity, then by verdict, as "1 Major; 1
@@ -249,7 +241,7 @@ pub fn issues_section<'a>(tables: impl Iterator<Item = &'a ReviewTables>) -> Vec
             lines.push(String::new());
         }
     }
-    or_none(lines)
+    without_last_blank(lines)
 }
 
 /// Returns a line for each issue of the review that needs the user, or that is ready to fix and has
@@ -267,13 +259,8 @@ fn open_issues(table: &ReviewTables) -> Vec<String> {
         let status = statuses.get(row.first_id()).copied();
         let shown = status
             .filter(|status| !status.is_empty())
-            .unwrap_or(match verdict {
-                "open" | "rejected" | "unclear" | "unchecked" => verdict,
-                _ => "validated",
-            });
-        if matches!(shown, "unclear" | "blocked" | "awaiting-decision")
-            || (status.is_none() && is_ready(verdict))
-        {
+            .unwrap_or(status_without_fix(verdict));
+        if status_needs_user(shown) || (status.is_none() && is_ready(verdict)) {
             let severity = row.get("Severity");
             let line = format!(
                 "- {} | {severity} | {shown} | {}",

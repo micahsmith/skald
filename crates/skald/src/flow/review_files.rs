@@ -1,25 +1,19 @@
 //! Reads the review directories that the review skills write.
 
 use std::collections::HashMap;
+use std::io;
 
 use super::log::table_lines;
-use super::{Core, Flow};
+use super::steps::LOOP_FLOOR;
+use super::{Core, Flow, Walk, fail};
 use crate::json::Json;
 use crate::output::{Finished, capture};
 use crate::paths;
 use crate::text::{decode, number, re};
-use crate::triage;
-
-/// Severities rank Blocking, Major, Suggestion, Style. Any other severity ranks as Major.
-pub const SEVERITIES: [&str; 4] = ["Blocking", "Major", "Suggestion", "Style"];
-
-pub fn rank(severity: &str) -> usize {
-    let position = SEVERITIES.iter().position(|known| *known == severity);
-    position.unwrap_or(1)
-}
+use crate::triage::{self, VERDICTS, design_level, is_ready, rank, status_without_fix};
 
 pub fn is_below_major(severity: &str) -> bool {
-    severity == "Suggestion" || severity == "Style"
+    rank(severity) > rank(LOOP_FLOOR)
 }
 
 /// One row of a table in a review directory, by column name. A cell keeps its escaped pipes.
@@ -43,7 +37,7 @@ impl Cells {
     /// Tells whether the fix of a validation.md row departs from the spec or the plan, or is a
     /// design decision.
     pub fn is_design_level(&self) -> bool {
-        self.get("Deviates") == "yes" || self.get("Judgment") == "design"
+        design_level(self.get("Deviates"), self.get("Judgment"))
     }
 }
 
@@ -122,8 +116,8 @@ pub fn summary_line(folder: &str, prefix: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Returns the cells of each line under "Needs you:" in a summary: the ID, the severity, the status,
-/// and the title.
+/// Returns the cells of each line under "Needs you:" in a summary: the ID, the severity, the
+/// status, and the title.
 pub fn needs_you(summary: &str) -> Vec<Vec<&str>> {
     summary
         .split('\n')
@@ -136,8 +130,13 @@ pub fn needs_you(summary: &str) -> Vec<Vec<&str>> {
 
 /// Returns the number of issues that a `Statuses: ` line counts as ready to fix.
 pub fn ready_count(statuses: &str) -> u64 {
-    re!(r"([0-9]+) (?:validated|unchecked)\b")
+    let ready = |status: &str| {
+        let mut verdicts = VERDICTS.into_iter();
+        verdicts.any(|verdict| is_ready(verdict) && status_without_fix(verdict) == status)
+    };
+    re!(r"([0-9]+) ([a-z-]+)\b")
         .captures_iter(statuses)
+        .filter(|found| ready(&found[2]))
         .map(|found| number(&found[1]))
         .sum()
 }
@@ -178,7 +177,7 @@ pub fn review_tests(folder: &str) -> Vec<String> {
 
 /// Returns the REVIEW value of the highest-numbered review directory of the label that holds
 /// report.md, that no row records, and that is new to the run.
-pub fn new_review<F: Flow>(run: &F, label: &str) -> Option<String> {
+pub fn new_review<F: Flow>(run: &F, label: &str) -> Walk<Option<String>> {
     let core: &Core = run.core();
     let recorded: Vec<String> = core
         .log
@@ -188,7 +187,18 @@ pub fn new_review<F: Flow>(run: &F, label: &str) -> Option<String> {
         .collect();
     let suffix = format!("-{label}");
     let mut found = Vec::new();
-    for name in paths::list(run.reviews()).unwrap_or_default() {
+    let names = match paths::list(run.reviews()) {
+        Ok(names) => names,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => {
+            return Err(fail(format!(
+                "cannot list the reviews folder {}: {}.",
+                run.reviews(),
+                paths::reason(&err)
+            )));
+        }
+    };
+    for name in names {
         let Some(digits) = name.strip_suffix(&suffix) else {
             continue;
         };
@@ -202,11 +212,11 @@ pub fn new_review<F: Flow>(run: &F, label: &str) -> Option<String> {
             found.push((number(digits), relative));
         }
     }
-    found.into_iter().max().map(|(_, relative)| relative)
+    Ok(found.into_iter().max().map(|(_, relative)| relative))
 }
 
-/// Returns the cost in the child's JSON result at `path`, or `unknown` when the file holds no usable
-/// cost, as after a child that was killed.
+/// Returns the cost in the child's JSON result at `path`, or `unknown` when the file holds no
+/// usable cost, as after a child that was killed.
 pub fn child_cost(path: &str) -> String {
     let cost = std::fs::read(paths::os(path))
         .ok()

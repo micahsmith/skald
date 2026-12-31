@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 import functools
 import os
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -386,13 +387,14 @@ def check_tree(run):
     lines = parsed.stdout.split("\n") if parsed.returncode == 0 else []
     found = os.path.realpath(lines[0]) if len(lines) >= 2 else None
     if found != os.path.realpath(run.tree):
+        repository = shlex.quote(run.repository)
         if run.in_place:
             restore = f"Restore the git tree {run.tree}, on the branch {run.target}"
         elif run.mode == "fix":
-            restore = (f"Restore the worktree with git -C {run.repository} worktree prune, then "
-                       f"git -C {run.repository} worktree add {run.tree} {run.target}")
+            restore = (f"Restore the worktree with git -C {repository} worktree prune, then "
+                       f"git -C {repository} worktree add {run.tree} {run.target}")
         else:
-            restore = (f"Restore the worktree with git -C {run.repository} worktree add -f "
+            restore = (f"Restore the worktree with git -C {repository} worktree add -f "
                        f"--detach {run.tree} {run.start}")
         return resume_stop(f"the {noun} {run.tree} is missing, or is not a git {noun}", run.tree,
                            restore)
@@ -478,8 +480,9 @@ def fix_tree(cwd, name, ref, trees):
         return None
     holder, prunable = held
     if prunable:
+        repository = shlex.quote(trees[0][0])
         raise Refused(f"the target branch {name} is still registered to the tree {holder}, which "
-                      f"no longer exists. Run git -C {trees[0][0]} worktree prune, then start "
+                      f"no longer exists. Run git -C {repository} worktree prune, then start "
                       "again")
     top = git(cwd, "rev-parse", "--show-toplevel")
     if top.returncode != 0:

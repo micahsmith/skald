@@ -60,8 +60,17 @@ pub fn current_dir() -> String {
     env::current_dir().map_or_else(|_| "/".to_string(), |path| from_os(path.as_os_str()))
 }
 
+/// Reads the current folder only for a relative path.
+fn from_current_dir(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        join(&current_dir(), path)
+    }
+}
+
 pub fn absolute(path: &str) -> String {
-    normalize(&join(&current_dir(), path))
+    normalize(&from_current_dir(path))
 }
 
 pub fn relative(path: &str, start: &str) -> String {
@@ -82,7 +91,7 @@ pub fn relative(path: &str, start: &str) -> String {
 /// Resolves every symlink of `path`. A part that does not exist stays as it is.
 pub fn real(path: &str) -> String {
     const MAX_LINKS: usize = 40;
-    let full = join(&current_dir(), path);
+    let full = from_current_dir(path);
     let mut rest: Vec<String> = full.split('/').rev().map(str::to_string).collect();
     let mut done = String::new();
     let mut links = 0;

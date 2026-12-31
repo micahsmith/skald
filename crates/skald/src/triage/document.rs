@@ -1,9 +1,11 @@
-//! The files that hold one table row and one entry per issue, and the return files that change them.
+//! The files that hold one table row and one entry per issue, and the return files that change
+//! them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::format::{
-    die, find_ids, flat, keyword, read_bytes, read_text, save, split_ids, split_row, trim, unescape,
+    code_spans, die, find_ids, flat, keyword, read_bytes, read_text, save, split_ids, split_row,
+    trim, unescape,
 };
 use super::git::real_path;
 use super::status::{first_id, render_status};
@@ -150,7 +152,7 @@ impl Row {
 
     /// Returns the paths of the Files Touched cell, relative to the repository root.
     pub fn files(&self) -> Result<BTreeSet<String>, Exit> {
-        super::format::code_spans(&unescape(self.get("files")))
+        code_spans(&unescape(self.get("files")))
             .iter()
             .map(|path| real_path(path))
             .collect()
@@ -178,6 +180,7 @@ pub struct Table {
     row_of: HashMap<String, usize>,
     /// The lines after each anchor, in file order.
     entries: Vec<(String, Vec<String>)>,
+    entry_of: HashMap<String, usize>,
 }
 
 impl Table {
@@ -189,6 +192,7 @@ impl Table {
             rows: Vec::new(),
             row_of: HashMap::new(),
             entries: Vec::new(),
+            entry_of: HashMap::new(),
         };
         if paths::is_present(&table.path) {
             let raw = read_bytes(&table.path)?;
@@ -277,10 +281,11 @@ impl Table {
         lines.extend(self.rows.iter().map(Row::text));
         let anchors: Vec<String> = self.rows.iter().map(Row::anchor).collect();
         let in_table = anchors.iter().filter_map(|anchor| self.entry(anchor));
+        let listed: HashSet<&str> = anchors.iter().map(String::as_str).collect();
         let others = self
             .entries
             .iter()
-            .filter(|(anchor, _)| !anchors.contains(anchor));
+            .filter(|(anchor, _)| !listed.contains(anchor.as_str()));
         for (anchor, body) in in_table.chain(others) {
             lines.push(String::new());
             lines.push(format!("<a id=\"{anchor}\"></a>"));
@@ -291,10 +296,15 @@ impl Table {
     }
 
     pub fn save(&self) -> Result<(), Exit> {
-        if save(&self.path, &self.render(), self.raw.as_deref())? {
+        if self.save_without_status()? {
             render_status(paths::dirname(&self.path))?;
         }
         Ok(())
+    }
+
+    /// Returns whether the file changed. The caller renders status.md.
+    pub fn save_without_status(&self) -> Result<bool, Exit> {
+        save(&self.path, &self.render(), self.raw.as_deref())
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -311,7 +321,7 @@ impl Table {
     }
 
     fn entry(&self, anchor: &str) -> Option<&(String, Vec<String>)> {
-        self.entries.iter().find(|(name, _)| name == anchor)
+        self.entry_of.get(anchor).map(|index| &self.entries[*index])
     }
 
     pub fn has_entry(&self, anchor: &str) -> bool {
@@ -327,14 +337,16 @@ impl Table {
 
     /// Replaces the entry of `anchor` in its place, or appends it. Returns its index.
     fn set_entry(&mut self, anchor: &str, body: Vec<String>) -> usize {
-        match self.entries.iter().position(|(name, _)| name == anchor) {
+        match self.entry_of.get(anchor).copied() {
             Some(index) => {
                 self.entries[index].1 = body;
                 index
             }
             None => {
+                let index = self.entries.len();
                 self.entries.push((anchor.to_string(), body));
-                self.entries.len() - 1
+                self.entry_of.insert(anchor.to_string(), index);
+                index
             }
         }
     }
@@ -466,5 +478,35 @@ pub trait Document {
 
     fn save(&self) -> Result<(), Exit> {
         self.table().save()
+    }
+
+    fn save_without_status(&self) -> Result<bool, Exit> {
+        self.table().save_without_status()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns the keys of the first code block under "## Return Format".
+    fn template_keys(text: &str) -> impl Iterator<Item = &str> {
+        let format = text
+            .lines()
+            .skip_while(|line| !line.starts_with("## Return Format"));
+        let block = format.skip_while(|line| !line.starts_with("```")).skip(1);
+        block
+            .take_while(|line| !line.starts_with("```"))
+            .filter_map(|line| Some(re!(r"^([A-Z]+):").captures(line)?.get(1)?.as_str()))
+    }
+
+    #[test]
+    fn return_keys_are_the_keys_of_the_return_formats() {
+        let validator = include_str!("../../../../skills/validate-review/VALIDATOR.md");
+        let fixer = include_str!("../../../../skills/fix-review/FIXER.md");
+        let templates: BTreeSet<&str> = template_keys(validator)
+            .chain(template_keys(fixer))
+            .collect();
+        assert_eq!(templates, BTreeSet::from(RETURN_KEYS));
     }
 }

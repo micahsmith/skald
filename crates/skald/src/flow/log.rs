@@ -1,6 +1,5 @@
-//! The run log.
-
-use std::fs;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 
 use super::{Walk, fail};
 use crate::paths;
@@ -83,10 +82,12 @@ fn unescape(cell: &str) -> String {
     let mut out = String::with_capacity(cell.len());
     let mut chars = cell.chars();
     while let Some(c) = chars.next() {
-        match (c, if c == '\\' { chars.next() } else { None }) {
-            ('\\', Some('n')) => out.push('\n'),
-            ('\\', Some(next)) => out.push(next),
-            (c, _) => out.push(c),
+        if c != '\\' {
+            out.push(c);
+        } else if let Some(next) = chars.next() {
+            out.push(if next == 'n' { '\n' } else { next });
+        } else {
+            out.push(c);
         }
     }
     out
@@ -111,6 +112,26 @@ fn split_row(line: &str) -> Vec<&str> {
         index += 1;
     }
     cells
+}
+
+/// Returns the row that a line of the step table holds.
+fn parse_row(line: &str) -> Option<Row> {
+    let cells = split_row(line.trim_end());
+    let attempt = cells.get(1).map_or("", |cell| cell.trim());
+    let is_number = !attempt.is_empty() && attempt.bytes().all(|b| b.is_ascii_digit());
+    if cells.len() < 5 || !is_number {
+        return None;
+    }
+    // A cell carries one space on each side, and any other space belongs to the detail.
+    let detail = cells[4..].join("|");
+    let detail = detail.strip_prefix(' ').unwrap_or(&detail);
+    Some(Row {
+        step: cells[0].trim().to_string(),
+        attempt: number(attempt) as usize,
+        result: cells[2].trim().to_string(),
+        commit: cells[3].trim().to_string(),
+        detail: unescape(detail.strip_suffix(' ').unwrap_or(detail)),
+    })
 }
 
 /// Returns the body rows of the table whose head is at index `head`.
@@ -199,7 +220,14 @@ impl Log {
         let folder = paths::dirname(&self.path);
         let name = paths::basename(&self.path);
         let temporary = paths::os(&paths::join(folder, &format!(".{name}.tmp")));
-        fs::write(&temporary, encode(&self.render()))
+        // A repository can plant a symlink at this name, and `create_new` refuses to follow one.
+        let removed = match fs::remove_file(&temporary) {
+            Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+        removed
+            .and_then(|()| File::create_new(&temporary))
+            .and_then(|mut file| file.write_all(&encode(&self.render())))
             .and_then(|()| fs::rename(&temporary, paths::os(&self.path)))
             .map_err(|err| {
                 fail(format!(
@@ -235,31 +263,17 @@ impl Log {
             }
         }
         for line in table_lines(&lines, head) {
-            let line = line.trim_end();
-            let cells = split_row(line);
-            let attempt = cells.get(1).map_or("", |cell| cell.trim());
-            let is_number = !attempt.is_empty() && attempt.bytes().all(|b| b.is_ascii_digit());
-            if cells.len() < 5 || !is_number {
+            let Some(row) = parse_row(line) else {
                 continue;
-            }
-            let commit = cells[3].trim();
+            };
             let is_hash = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-            if !commit.bytes().all(is_hash) {
+            if !row.commit.bytes().all(is_hash) {
                 return Err(fail(format!(
                     "the run log {path} holds a Commit cell that is not a commit hash. Restore \
                      the value that run.py wrote."
                 )));
             }
-            // A cell carries one space on each side, and any other space belongs to the detail.
-            let detail = cells[4..].join("|");
-            let detail = detail.strip_prefix(' ').unwrap_or(&detail);
-            log.rows.push(Row {
-                step: cells[0].trim().to_string(),
-                attempt: number(attempt) as usize,
-                result: cells[2].trim().to_string(),
-                commit: commit.to_string(),
-                detail: unescape(detail.strip_suffix(' ').unwrap_or(detail)),
-            });
+            log.rows.push(row);
         }
         if let Some(head) = lines.iter().position(|line| *line == HASH_HEAD) {
             let rows = table_lines(&lines, head).filter_map(|line| {
@@ -294,11 +308,9 @@ mod tests {
         ] {
             let row = Row::new("s", 2, "ok").with_detail(detail.to_string());
             let line = row.render();
-            let cells = split_row(&line);
-            assert_eq!(cells.len(), 5, "{line}");
-            let cell = cells[4];
-            let cell = cell.strip_prefix(' ').unwrap_or(cell);
-            assert_eq!(unescape(cell.strip_suffix(' ').unwrap_or(cell)), detail);
+            assert_eq!(split_row(&line).len(), 5, "{line}");
+            let read = parse_row(&line).expect(&line);
+            assert_eq!(read.detail, detail, "{line}");
         }
     }
 }

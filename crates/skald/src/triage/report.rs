@@ -35,8 +35,12 @@ impl Section {
             } else if !text.is_empty() && trim(line).is_empty() {
                 break;
             }
-            if inside {
-                text = trim(&format!("{text} {}", trim(line))).to_string();
+            let part = trim(line);
+            if inside && !part.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(part);
             }
         }
         text

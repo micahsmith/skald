@@ -9,11 +9,11 @@ mod steps;
 
 use crate::output::Exit;
 use crate::paths;
-use crate::text::{decode, re, squash, to_os};
+use crate::text::{decode, number, re, squash, to_os};
 
 pub use batch::{
-    costs_section, declined_section, final_check_issues, issues_section, last_suite_section,
-    review_tables, reviews_section, rows_below_major,
+    commit_lines, costs_section, declined_section, final_check_issues, issues_section,
+    last_suite_section, review_tables, reviews_section, rows_below_major, section,
 };
 pub use commands::{Command, main, print_stop, record_stop};
 pub use log::{Log, Row};
@@ -27,13 +27,31 @@ pub const FINAL_ROUNDS: usize = 3;
 /// of review-only mode. Those two reviews cover the whole branch, and only they review style and
 /// performance.
 pub const FOCUS: &str = "LOG+SEC+COM+DES";
-/// The skills that a child session runs, in the order review, validate, and fix.
-pub const SKILLS: [&str; 3] = ["deep-review", "validate-review", "fix-review"];
 /// The punctuation that reaches a child step's prompt without shell expansion or splitting, beside
 /// letters and digits.
 const SAFE_PUNCTUATION: &str = "./_@+-";
 /// A prompt word may also carry a plugin prefix, as in code-skillset:deep-review.
 const WORD_PUNCTUATION: &str = "./_@+-:";
+
+/// A skill that a child session runs.
+#[derive(Clone, Copy)]
+pub enum Skill {
+    Review,
+    Validate,
+    Fix,
+}
+
+impl Skill {
+    pub const ALL: [Skill; 3] = [Skill::Review, Skill::Validate, Skill::Fix];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Skill::Review => "deep-review",
+            Skill::Validate => "validate-review",
+            Skill::Fix => "fix-review",
+        }
+    }
+}
 
 /// Why a command ends before its normal end.
 pub enum Halt {
@@ -94,9 +112,83 @@ pub struct Gate {
     pub stop_undecided: bool,
 }
 
+/// The results that `record` takes for a kind of step, with the keys that each result's details
+/// MUST hold.
+pub type Results = &'static [(&'static str, &'static [&'static str])];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    Probe,
+    FindTests,
+    RunTests,
+    Triage,
+    Child,
+    Commit,
+    Gate,
+    Unit,
+    Fixtures,
+    Interface,
+    Tests,
+    AgentTest,
+}
+
+impl StepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepKind::Probe => "probe",
+            StepKind::FindTests => "find-tests",
+            StepKind::RunTests => "run-tests",
+            StepKind::Triage => "triage",
+            StepKind::Child => "child",
+            StepKind::Commit => "commit",
+            StepKind::Gate => "gate",
+            StepKind::Unit => "unit",
+            StepKind::Fixtures => "fixtures",
+            StepKind::Interface => "interface",
+            StepKind::Tests => "tests",
+            StepKind::AgentTest => "agent-test",
+        }
+    }
+
+    pub fn results(self) -> Results {
+        match self {
+            StepKind::Probe => &[("ok", &[]), ("failed", &["REASON"])],
+            StepKind::FindTests => &[("ok", &["SUITE", "SUBSET"]), ("failed", &["REASON"])],
+            StepKind::RunTests => &[("ok", &[]), ("red", &[])],
+            StepKind::Triage => &[
+                ("ok", &[]),
+                ("red", &[]),
+                ("deviation", &["DEVIATION"]),
+                ("blocked", &["REASON"]),
+            ],
+            StepKind::Child => &[("done", &[])],
+            StepKind::Unit => &[
+                ("ok", &["TESTS"]),
+                ("red", &["TESTS"]),
+                ("blocked", &["REASON"]),
+            ],
+            StepKind::Fixtures => &[
+                ("ok", &["FILES", "TESTS"]),
+                ("red", &["TESTS"]),
+                ("blocked", &["REASON"]),
+            ],
+            StepKind::Interface => &[("done", &[])],
+            StepKind::Tests => &[
+                ("ok", &["TESTS"]),
+                ("red", &["TESTS"]),
+                ("needs-fixture", &["REASON"]),
+                ("blocked", &["REASON"]),
+            ],
+            StepKind::AgentTest => &[("ok", &[]), ("mismatch", &[])],
+            // `next` does a gate step, and `commit` a commit step.
+            StepKind::Commit | StepKind::Gate => &[],
+        }
+    }
+}
+
 pub struct Step {
     pub ident: String,
-    pub kind: &'static str,
+    pub kind: StepKind,
     /// The keys of the step's kind, in output order.
     pub keys: Vec<(&'static str, String)>,
     pub verify: Option<Verify>,
@@ -107,7 +199,7 @@ pub struct Step {
 impl Step {
     pub fn new(
         ident: impl Into<String>,
-        kind: &'static str,
+        kind: StepKind,
         keys: Vec<(&'static str, String)>,
     ) -> Step {
         Step {
@@ -189,10 +281,6 @@ impl Stop {
     }
 }
 
-/// The results that `record` takes for a kind of step, with the keys that each result's details
-/// MUST hold.
-pub type Results = &'static [(&'static str, &'static [&'static str])];
-
 /// Called with each step in order. An `Err` ends the walk.
 pub type Visit<'a, F> = dyn FnMut(&mut F, Step) -> Walk<()> + 'a;
 
@@ -202,36 +290,38 @@ pub struct Core {
     /// The absolute path of the folder of the run log. A REVIEW detail line holds a path relative
     /// to it.
     pub log_dir: String,
-    /// The newest stop.
-    stop_index: Option<usize>,
-    /// The newest stop of a step. A failed resume check stops no step, so attempt numbers count
-    /// from here.
-    reset_index: Option<usize>,
-    resume_index: Option<usize>,
-    pub stopped: bool,
 }
 
 impl Core {
     pub fn open(path: &str, prefix: &'static str, order: &'static [&'static str]) -> Walk<Core> {
         let log = Log::read(path, prefix, order)?;
-        let rows = &log.rows;
-        let stop_index = rows.iter().rposition(|row| row.result == "stop");
-        let reset_index = rows
-            .iter()
-            .rposition(|row| row.result == "stop" && row.step != "resume");
-        let resume_index = rows.iter().rposition(|row| row.step == "resume");
-        let stopped = stop_index.is_some_and(|stop| {
-            !rows[stop + 1..]
-                .iter()
-                .any(|row| row.step == "resume" && row.result == "ok")
-        });
         Ok(Core {
             log_dir: paths::dirname(&paths::absolute(path)).to_string(),
-            stop_index,
-            reset_index,
-            resume_index,
-            stopped,
             log,
+        })
+    }
+
+    /// The newest stop.
+    fn stop_index(&self) -> Option<usize> {
+        self.log.rows.iter().rposition(|row| row.result == "stop")
+    }
+
+    /// The newest stop of a step. A failed resume check stops no step, so attempt numbers count
+    /// from here.
+    fn reset_index(&self) -> Option<usize> {
+        let mut rows = self.log.rows.iter();
+        rows.rposition(|row| row.result == "stop" && row.step != "resume")
+    }
+
+    fn resume_index(&self) -> Option<usize> {
+        self.log.rows.iter().rposition(|row| row.step == "resume")
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop_index().is_some_and(|stop| {
+            !self.log.rows[stop + 1..]
+                .iter()
+                .any(|row| row.step == "resume" && row.result == "ok")
         })
     }
 
@@ -239,7 +329,6 @@ impl Core {
         self.log.header("Status") == Some("complete")
     }
 
-    /// Returns the newest row of the step.
     pub fn latest(&self, step: &str) -> Option<usize> {
         self.log.rows.iter().rposition(|row| row.step == step)
     }
@@ -271,7 +360,7 @@ impl Core {
     pub fn passed(&self, step: &str) -> bool {
         let rows = &self.log.rows;
         if step == "probe" {
-            let start = self.resume_index.map_or(0, |index| index + 1);
+            let start = self.resume_index().map_or(0, |index| index + 1);
             return rows[start..]
                 .iter()
                 .any(|row| row.step == "probe" && row.result == "ok");
@@ -291,16 +380,16 @@ impl Core {
 
     /// Returns the rows of the step that count toward its attempt number.
     pub fn tries(&self, step: &str) -> Vec<usize> {
-        let mut start = self.reset_index.map_or(0, |index| index + 1);
+        let mut start = self.reset_index().map_or(0, |index| index + 1);
         if step == "probe" {
-            start = start.max(self.resume_index.map_or(0, |index| index + 1));
+            start = start.max(self.resume_index().map_or(0, |index| index + 1));
         }
         self.rows_from(start, step)
     }
 
     /// Returns the rows of the step after `row` that count toward its attempt number.
     pub fn tries_after(&self, step: &str, row: usize) -> Vec<usize> {
-        self.rows_from(row.max(self.reset_index.unwrap_or(0)) + 1, step)
+        self.rows_from(row.max(self.reset_index().unwrap_or(0)) + 1, step)
     }
 
     fn commit_before(&self, end: usize) -> Option<&str> {
@@ -309,13 +398,13 @@ impl Core {
             .find(|commit| !commit.is_empty())
     }
 
-    /// Returns the skill of `SKILLS[index]` as the probe named it.
-    pub fn skill(&self, index: usize) -> String {
+    /// Returns the name under which the probe found the skill.
+    pub fn skill(&self, skill: Skill) -> String {
         let named = self
             .newest_ok_index("probe")
             .map(|row| self.log.rows[row].values("SKILL"))
             .unwrap_or_default();
-        skill_name(&named, SKILLS[index]).unwrap_or_else(|| "None".to_string())
+        skill_name(&named, skill.name()).unwrap_or_else(|| "None".to_string())
     }
 
     pub fn suite(&self) -> String {
@@ -343,7 +432,7 @@ impl Core {
 
     /// Returns the path of `name` in the folder of the child logs.
     pub fn log_file(&self, name: &str) -> String {
-        paths::join(&paths::join(&self.log_dir, "logs"), name)
+        paths::join(&logs_folder(&self.log_dir), name)
     }
 }
 
@@ -376,11 +465,6 @@ pub trait Flow: Sized {
     fn start(&self) -> &str;
 
     fn spec(&self) -> Option<String>;
-
-    /// The results of a kind that only this flow has.
-    fn own_results(_kind: &str) -> Option<Results> {
-        None
-    }
 
     /// Visits the steps of the run in order. A step's keys may depend on the steps before it, so
     /// `visit` MUST return an `Err` at a step that has not passed.
@@ -417,22 +501,6 @@ pub trait Flow: Sized {
     fn last_commit_before(&self, end: usize) -> String {
         let commit = self.core().commit_before(end);
         commit.unwrap_or(self.start()).to_string()
-    }
-
-    fn results(kind: &str) -> Results {
-        match kind {
-            "probe" => &[("ok", &[]), ("failed", &["REASON"])],
-            "find-tests" => &[("ok", &["SUITE", "SUBSET"]), ("failed", &["REASON"])],
-            "run-tests" => &[("ok", &[]), ("red", &[])],
-            "triage" => &[
-                ("ok", &[]),
-                ("red", &[]),
-                ("deviation", &["DEVIATION"]),
-                ("blocked", &["REASON"]),
-            ],
-            "child" => &[("done", &[])],
-            _ => Self::own_results(kind).unwrap_or(&[]),
-        }
     }
 }
 
@@ -509,7 +577,14 @@ pub fn reviews_folder(folder: &str) -> String {
     }
 }
 
-/// The result of a git call.
+pub fn logs_folder(run_folder: &str) -> String {
+    paths::join(run_folder, "logs")
+}
+
+pub fn worktree_folder(run_folder: &str) -> String {
+    paths::join(run_folder, "worktree")
+}
+
 pub struct Git {
     /// `None` when a signal ended git.
     pub code: Option<i32>,
@@ -565,5 +640,25 @@ pub fn git_or_fail(folder: &str, args: &[&str]) -> Walk<String> {
 /// Returns the number of a name such as `03-final-r1`, or `None` when it has another shape.
 pub fn leading_number(name: &str) -> Option<u64> {
     let found = re!(r"^([0-9]+)-.+$").captures(name)?;
-    Some(crate::text::number(&found[1]))
+    Some(number(&found[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_state_follows_the_rows() {
+        let log = Log::new(String::new(), "Run", &[], "t");
+        let mut core = Core {
+            log,
+            log_dir: String::new(),
+        };
+        assert!(!core.stopped());
+        core.log.rows.push(Row::new("a", 1, "stop"));
+        assert!(core.stopped());
+        assert_eq!(core.tries("a"), Vec::<usize>::new());
+        core.log.rows.push(Row::new("resume", 1, "ok"));
+        assert!(!core.stopped());
+    }
 }

@@ -6,8 +6,8 @@ use super::log::{BATCH_HEADING, detail_pair, detail_pairs};
 use super::review_files::child_cost;
 use super::steps::{current, verify};
 use super::{
-    Flow, Found, Halt, Log, Row, SKILLS, Step, Stop, Walk, fail, git, git_or_fail, is_safe_word,
-    refused, skill_name, unsafe_word_message,
+    Flow, Found, Halt, Log, Row, Skill, Step, StepKind, Stop, Walk, fail, git, git_or_fail,
+    is_safe_word, refused, skill_name, unsafe_word_message,
 };
 use crate::output::{Exit, Output};
 use crate::paths;
@@ -46,7 +46,7 @@ fn next<F: Flow>(log_path: &str, output: &mut Output) -> Walk<i32> {
         output.print("STEP=done");
         return Ok(0);
     }
-    if let Some(stop) = run.core().stop_index.filter(|_| run.core().stopped) {
+    if let Some(stop) = run.core().stop_index().filter(|_| run.core().stopped()) {
         print_stop(&run.core().log.rows[stop], output);
         return Ok(0);
     }
@@ -76,7 +76,7 @@ fn next<F: Flow>(log_path: &str, output: &mut Output) -> Walk<i32> {
     let spec = run.spec().unwrap_or_else(|| "none".to_string());
     let subset = run.core().ok_value("test-commands", "SUBSET");
     output.print(format!("STEP={}", step.ident));
-    output.print(format!("KIND={}", step.kind));
+    output.print(format!("KIND={}", step.kind.as_str()));
     output.print(format!("ATTEMPT={}", step.attempt));
     output.print(format!("WORK_DIR={}", run.work_dir()));
     output.print(format!("WORKTREE={}", run.tree()));
@@ -93,7 +93,7 @@ fn check_step<F: Flow>(run: &mut F, ident: &str) -> Walk<Step> {
     if run.core().complete() {
         return refused("the run is complete");
     }
-    if let Some(stop) = run.core().stop_index.filter(|_| run.core().stopped) {
+    if let Some(stop) = run.core().stop_index().filter(|_| run.core().stopped()) {
         return refused(format!(
             "the run is stopped at {}. Run {} first",
             run.core().log.rows[stop].step,
@@ -116,26 +116,30 @@ fn check_step<F: Flow>(run: &mut F, ident: &str) -> Walk<Step> {
     }
 }
 
-/// Returns the skill names that the SKILL lines of `detail` give, in the order of `SKILLS`.
-fn probed_skills(detail: &str) -> [Option<String>; 3] {
+/// Returns the skill names that the SKILL lines of `detail` give, in the order of `Skill::ALL`.
+fn probed_skills(detail: &str) -> [Option<String>; Skill::ALL.len()] {
     let pairs = detail_pairs(detail).into_iter();
     let values: Vec<String> = pairs
         .filter(|(key, _)| *key == "SKILL")
         .map(|(_, value)| value.to_string())
         .collect();
-    SKILLS.map(|skill| skill_name(&values, skill))
+    Skill::ALL.map(|skill| skill_name(&values, skill.name()))
 }
 
 /// Returns the current step when `record` takes the result.
 fn check_record<F: Flow>(run: &mut F, ident: &str, result: &str, detail: &str) -> Walk<Step> {
     let step = check_step(run, ident)?;
-    if step.kind == "commit" {
+    if step.kind == StepKind::Commit {
         return refused("a commit step takes no result. Run run.py commit");
     }
-    let results = F::results(step.kind);
+    let results = step.kind.results();
     let Some((_, wanted)) = results.iter().find(|(name, _)| *name == result) else {
         let names: Vec<&str> = results.iter().map(|(name, _)| *name).collect();
-        return refused(format!("a {} step takes {}", step.kind, names.join(" or ")));
+        return refused(format!(
+            "a {} step takes {}",
+            step.kind.as_str(),
+            names.join(" or ")
+        ));
     };
     let pairs = detail_pairs(detail);
     let mut missing: Vec<String> = wanted
@@ -143,11 +147,14 @@ fn check_record<F: Flow>(run: &mut F, ident: &str, result: &str, detail: &str) -
         .filter(|key| !pairs.iter().any(|(name, _)| name == *key))
         .map(|key| format!("a {key} line"))
         .collect();
-    let probed = step.kind == "probe" && result == "ok";
+    let probed = step.kind == StepKind::Probe && result == "ok";
     let names = probed_skills(detail);
     if probed {
-        let unnamed = SKILLS.iter().zip(&names).filter(|(_, name)| name.is_none());
-        missing.extend(unnamed.map(|(skill, _)| format!("a SKILL line for {skill}")));
+        let unnamed = Skill::ALL
+            .iter()
+            .zip(&names)
+            .filter(|(_, name)| name.is_none());
+        missing.extend(unnamed.map(|(skill, _)| format!("a SKILL line for {}", skill.name())));
     }
     if !missing.is_empty() {
         return refused(format!("the details lack {}", missing.join(", ")));
@@ -186,10 +193,10 @@ fn record<F: Flow>(log_path: &str, ident: &str, result: &str, output: &mut Outpu
     };
     let mut recorded = result;
     if result == "done" {
-        let added = verify(&run, &step);
+        let added = verify(&run, &step)?;
         recorded = if added.is_some() { "ok" } else { "failed" };
         lines.extend(added.unwrap_or_default());
-        if step.kind == "child" {
+        if step.kind == StepKind::Child {
             // The next attempt of a child overwrites its log, so the row keeps the cost.
             lines.push(format!("COST: {}", child_cost(step.key("LOG"))));
         }
@@ -211,25 +218,26 @@ fn record<F: Flow>(log_path: &str, ident: &str, result: &str, output: &mut Outpu
     Ok(0)
 }
 
-/// Tells whether the tree's HEAD descends from the last recorded commit and differs from it, as
+/// Returns the tree's HEAD when it descends from the last recorded commit and differs from it, as
 /// after a commit that the user made.
-fn head_is_newer<F: Flow>(run: &F) -> Walk<bool> {
+fn head_is_newer<F: Flow>(run: &F) -> Walk<Option<String>> {
     let head = git_or_fail(run.tree(), &["rev-parse", "HEAD"])?;
     let last = format!("{}^{{commit}}", run.last_commit());
     let last = git_or_fail(run.tree(), &["rev-parse", &last])?;
     let descends = ["merge-base", "--is-ancestor", &last, &head];
-    Ok(head != last && git(run.tree(), &descends)?.ok())
+    let newer = head != last && git(run.tree(), &descends)?.ok();
+    Ok(newer.then_some(head))
 }
 
 fn commit<F: Flow>(log_path: &str, ident: &str, output: &mut Output) -> Walk<i32> {
     let mut run = F::open(log_path)?;
     let step = check_step(&mut run, ident).and_then(|step| {
-        if step.kind == "commit" {
+        if step.kind == StepKind::Commit {
             return Ok(step);
         }
         refused(format!(
             "it is a {} step. Report its result with run.py record",
-            step.kind
+            step.kind.as_str()
         ))
     });
     let step = match step {
@@ -248,10 +256,10 @@ fn commit<F: Flow>(log_path: &str, ident: &str, output: &mut Output) -> Walk<i32
             git_or_fail(&tree, &["commit", "-q", "-m", step.key("MESSAGE")])?;
             row.commit = git_or_fail(&tree, &["rev-parse", "HEAD"])?;
         }
-        Some(0) if head_is_newer(&run)? => {
-            row.commit = git_or_fail(&tree, &["rev-parse", "HEAD"])?;
-        }
-        Some(0) => row.result = "empty".to_string(),
+        Some(0) => match head_is_newer(&run)? {
+            Some(head) => row.commit = head,
+            None => row.result = "empty".to_string(),
+        },
         _ => {
             return Err(fail(format!(
                 "git diff failed in {tree}: {}",
@@ -259,13 +267,16 @@ fn commit<F: Flow>(log_path: &str, ident: &str, output: &mut Output) -> Walk<i32
             )));
         }
     }
-    output.print(format!("RESULT={}", row.result));
+    let mut lines = vec![format!("RESULT={}", row.result)];
     if !row.commit.is_empty() {
-        output.print(format!("COMMIT={}", row.commit));
+        lines.push(format!("COMMIT={}", row.commit));
     }
     let log = &mut run.core_mut().log;
     log.rows.push(row);
     log.write()?;
+    for line in lines {
+        output.print(line);
+    }
     Ok(0)
 }
 
@@ -286,10 +297,9 @@ fn batch<F: Flow>(log_path: &str, output: &mut Output) -> Walk<i32> {
 /// A command that only one flow has.
 pub struct Command {
     pub name: &'static str,
-    /// The number of arguments, or `None` for a command that checks its arguments itself.
-    pub wanted: Option<usize>,
-    /// The names of the arguments.
-    pub names: &'static str,
+    /// The number of arguments and their names, or `None` for a command that checks its
+    /// arguments itself.
+    pub arguments: Option<(usize, &'static str)>,
     pub run: fn(&[String], &mut Output) -> Walk<i32>,
 }
 
@@ -304,26 +314,22 @@ pub fn main<F: Flow>(
     let shared = [
         Command {
             name: "next",
-            wanted: Some(1),
-            names: "the run log",
+            arguments: Some((1, "the run log")),
             run: |args, output| next::<F>(&args[0], output),
         },
         Command {
             name: "record",
-            wanted: Some(3),
-            names: "the run log, the step, and the result",
+            arguments: Some((3, "the run log, the step, and the result")),
             run: |args, output| record::<F>(&args[0], &args[1], &args[2], output),
         },
         Command {
             name: "commit",
-            wanted: Some(2),
-            names: "the run log and the step",
+            arguments: Some((2, "the run log and the step")),
             run: |args, output| commit::<F>(&args[0], &args[1], output),
         },
         Command {
             name: "batch",
-            wanted: Some(1),
-            names: "the run log",
+            arguments: Some((1, "the run log")),
             run: |args, output| batch::<F>(&args[0], output),
         },
     ];
@@ -334,13 +340,15 @@ pub fn main<F: Flow>(
         let message = format!("run.py has no command {name}.\n{usage}");
         return Err(Exit::error(2, message));
     };
-    if let Some(wanted) = command.wanted.filter(|wanted| *wanted != args.len()) {
+    let mismatch = command
+        .arguments
+        .filter(|(wanted, _)| *wanted != args.len());
+    if let Some((wanted, names)) = mismatch {
         let plural = if wanted == 1 { "" } else { "s" };
         return Err(Exit::error(
             2,
             format!(
-                "run.py {name} takes {wanted} argument{plural}, {}, but got {}.\n{usage}",
-                command.names,
+                "run.py {name} takes {wanted} argument{plural}, {names}, but got {}.\n{usage}",
                 args.len()
             ),
         ));

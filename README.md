@@ -5,6 +5,11 @@ Skills and hooks library for Claude Code and other agents.
 The `experiment/skald-tool` branch holds `skald`, an experimental command-line program. The README
 on that branch explains how to install it.
 
+`main` also holds a `skald` crate, in `crates/skald`. It is a different program from the one on that
+branch, but both have the same package and binary names. Installing one with `cargo install`
+replaces the other. To install the experimental program, you MUST pass
+`--branch experiment/skald-tool`.
+
 ## Installation
 
 The `validate-review`, `fix-review`, and `merge-review` skills run `python3 scripts/triage.py`,

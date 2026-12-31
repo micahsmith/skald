@@ -6,4 +6,4 @@ rust-version = "1.88"
 publish = false
 
 [dependencies]
-regex-lite = "0.1"
+regex = "1"

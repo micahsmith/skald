@@ -22,11 +22,24 @@ impl Output {
         self.stderr.push('\n');
     }
 
-    /// Writes the output to the process's own streams. A closed stream is not an error.
-    pub fn flush(&self) {
-        let _ = io::stdout().write_all(&encode(&self.stdout));
-        let _ = io::stdout().flush();
-        let _ = io::stderr().write_all(&encode(&self.stderr));
+    /// Writes the output to the process's own streams and returns the exit code of the run. A closed stream is
+    /// not an error.
+    pub fn flush(&self, code: i32) -> i32 {
+        self.write_to(code, &mut io::stdout(), &mut io::stderr())
+    }
+
+    fn write_to(&self, code: i32, stdout: &mut impl Write, stderr: &mut impl Write) -> i32 {
+        let written = stdout
+            .write_all(&encode(&self.stdout))
+            .and_then(|()| stdout.flush());
+        let _ = stderr.write_all(&encode(&self.stderr));
+        match written {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                let _ = writeln!(stderr, "ERROR: could not write to stdout: {error}");
+                if code == 0 { 1 } else { code }
+            }
+            _ => code,
+        }
     }
 }
 
@@ -58,11 +71,74 @@ pub fn capture(command: impl FnOnce(&mut Output) -> Result<i32, Exit>) -> Finish
     let code = match command(&mut output) {
         Ok(code) => code,
         Err(exit) => {
-            if !exit.message.is_empty() {
-                output.warn(&exit.message);
-            }
+            output.warn(&exit.message);
             exit.code
         }
     };
     Finished { code, output }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Failing(io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    /// Accepts every write and fails on flush, as a buffered stream on a full disk can.
+    struct FailingFlush;
+
+    impl Write for FailingFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }
+
+    fn output() -> Output {
+        let mut output = Output::default();
+        output.print("STEP=done");
+        output.warn("a warning");
+        output
+    }
+
+    #[test]
+    fn a_failed_write_to_stdout_is_an_error() {
+        let mut stderr = Vec::new();
+        let code = output().write_to(0, &mut Failing(io::ErrorKind::StorageFull), &mut stderr);
+        assert_eq!(code, 1);
+        let stderr = String::from_utf8(stderr).unwrap();
+        assert!(stderr.starts_with("a warning\nERROR: could not write to stdout: "));
+    }
+
+    #[test]
+    fn a_failed_flush_of_stdout_is_an_error() {
+        assert_eq!(output().write_to(0, &mut FailingFlush, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_exit_code_of_the_command() {
+        let mut stdout = Failing(io::ErrorKind::StorageFull);
+        assert_eq!(output().write_to(2, &mut stdout, &mut Vec::new()), 2);
+    }
+
+    #[test]
+    fn a_closed_stdout_is_not_an_error() {
+        let mut stderr = Vec::new();
+        let code = output().write_to(0, &mut Failing(io::ErrorKind::BrokenPipe), &mut stderr);
+        assert_eq!(code, 0);
+        assert_eq!(stderr, b"a warning\n");
+    }
 }

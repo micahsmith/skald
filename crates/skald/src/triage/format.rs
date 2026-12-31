@@ -1,7 +1,7 @@
 //! The text formats of report.md, validation.md, fixes.md, and the return files.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, chown};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,19 +77,26 @@ pub fn save(path: &str, text: &str, old: Option<&[u8]>) -> Result<bool, Exit> {
     if old == Some(data.as_slice()) {
         return Ok(false);
     }
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let temporary = paths::os(&format!("{path}.{}-{count}", process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(if old.is_some() { 0o600 } else { 0o666 })
-        .open(&temporary)
-        .map_err(|_| {
-            die(format!(
-                "cannot create a temporary file next to '{path}'. Check that its folder is \
-                 writable."
-            ))
-        })?;
+    let (temporary, mut file) = loop {
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temporary = paths::os(&format!("{path}.{}-{count}", process::id()));
+        let opened = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if old.is_some() { 0o600 } else { 0o666 })
+            .open(&temporary);
+        match opened {
+            Ok(file) => break (temporary, file),
+            // A killed run can leave this name behind, and process IDs repeat.
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) => {
+                return Err(die(format!(
+                    "cannot create a temporary file next to '{path}'. Check that its folder is \
+                     writable."
+                )));
+            }
+        }
+    };
     let target = paths::os(path);
     let replaced = file.write_all(&data).and_then(|()| {
         if old.is_some() {
@@ -299,7 +306,6 @@ pub fn recommended_letter(text: &str) -> &str {
     }
 }
 
-/// An open code fence.
 pub struct Fence {
     char: u8,
     indent: usize,
@@ -375,6 +381,23 @@ mod tests {
             find_ids("LOG-2, xSEC-10 A-B-3 DES- é-1"),
             ["LOG-2", "SEC-10", "B-3"]
         );
+    }
+
+    #[test]
+    fn save_passes_over_leftover_temporary_files() {
+        let folder = std::env::temp_dir().join(format!("skald-save-{}", process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let target = folder.join("status.md");
+        let path = target.to_str().unwrap();
+        // Other tests can advance the counter, so take more than one name.
+        for count in 0..100 {
+            fs::write(format!("{path}.{}-{count}", process::id()), "").unwrap();
+        }
+        let saved = save(path, "new", None);
+        let written = fs::read_to_string(&target);
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(saved.unwrap());
+        assert_eq!(written.unwrap(), "new");
     }
 
     #[test]

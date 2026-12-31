@@ -60,15 +60,36 @@ fn literal(paths: &BTreeSet<String>) -> impl Iterator<Item = String> + '_ {
     paths.iter().map(|path| format!(":(top,literal){path}"))
 }
 
-/// Tells whether git shows a change in `paths`. A failed git status counts as a change, because the
-/// note that it adds is only a warning.
-pub fn changed(paths: &BTreeSet<String>) -> Result<bool, Exit> {
+/// Returns the paths that git shows as changed in `paths`, relative to the repository root, or
+/// `None` when git status fails.
+pub fn changed(paths: &BTreeSet<String>) -> Result<Option<Vec<String>>, Exit> {
+    // git status without a path lists every change.
     if paths.is_empty() {
-        return Ok(false);
+        return Ok(Some(Vec::new()));
     }
-    let args = ["status", "--porcelain", "--"].map(str::to_string);
+    // Each record then holds one path: a rename has no second path, and an untracked folder is
+    // listed file by file.
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+    ]
+    .map(str::to_string);
     let result = git(args.into_iter().chain(literal(paths)))?;
-    Ok(!result.status.success() || !result.stdout.trim_ascii().is_empty())
+    if !result.status.success() {
+        return Ok(None);
+    }
+    // A record is two status letters, a space, and the path.
+    Ok(Some(
+        decode(&result.stdout)
+            .split('\0')
+            .filter_map(|record| record.get(3..))
+            .map(str::to_string)
+            .collect(),
+    ))
 }
 
 /// The files that the Location text of an issue names, relative to the repository root.

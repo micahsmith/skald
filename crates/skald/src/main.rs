@@ -42,6 +42,5 @@ fn main() -> ExitCode {
         },
         None => Err(Exit::error(2, format!("skald needs a command.\n{USAGE}"))),
     });
-    finished.output.flush();
-    ExitCode::from(finished.code as u8)
+    ExitCode::from(finished.output.flush(finished.code) as u8)
 }

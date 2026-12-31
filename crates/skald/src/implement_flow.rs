@@ -2,14 +2,15 @@
 //! its steps.
 
 use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::rc::Rc;
 
 use crate::check_plan;
 use crate::flow::{
-    self, Checkpoint, Command, Core, FOCUS, Flow, Found, Halt, Log, Results, Row, Step, Stop,
-    Verify, Visit, Walk, fail, git, git_or_fail, refused, tests_keys,
+    self, Checkpoint, Command, Core, FOCUS, Flow, Found, Halt, Log, Row, Skill, Step, StepKind,
+    Stop, Verify, Visit, Walk, fail, git, refused, tests_keys,
 };
 use crate::output::{Exit, Output, capture};
 use crate::paths;
@@ -95,7 +96,7 @@ impl Run {
         let plan_key = || ("PLAN_FILE", tier.source.name.clone());
         for entry in tier.entries.iter().filter(|entry| entry.kind == Kind::Unit) {
             let keys = vec![tier_key(), ("UNIT", entry.ident.clone()), plan_key()];
-            visit(self, Step::new(name(&entry.ident), "unit", keys))?;
+            visit(self, Step::new(name(&entry.ident), StepKind::Unit, keys))?;
         }
         let mut commits = Vec::new();
         let mut commit = |stream: &str| {
@@ -106,22 +107,28 @@ impl Run {
         visit(self, commit("implementation"))?;
         if tier.has_fixtures() {
             let keys = vec![tier_key(), plan_key()];
-            visit(self, Step::new(name("fixtures"), "fixtures", keys))?;
+            visit(self, Step::new(name("fixtures"), StepKind::Fixtures, keys))?;
             visit(self, commit("fixtures"))?;
         }
         let output = self.interface_file(tier);
         let range = format!("{}..{}", self.start, self.last_commit());
         let keys = vec![tier_key(), ("RANGE", range), ("OUTPUT", output.clone())];
-        let step = Step::new(name("interface"), "interface", keys);
+        let step = Step::new(name("interface"), StepKind::Interface, keys);
         visit(self, step.verified_by(Verify::File(output)))?;
         let interfaces: Vec<String> = plan.tiers[..tier.position]
             .iter()
             .map(|tier| self.interface_file(tier))
             .collect();
         let interfaces = || ("INTERFACES", interfaces.join(", "));
-        let fixtures = ("FIXTURES", self.fixture_files().join(", "));
+        let tests = name("tests");
+        let fixtures = if self.core.passed(&tests) {
+            Vec::new()
+        } else {
+            self.fixture_files()
+        };
+        let fixtures = ("FIXTURES", fixtures.join(", "));
         let keys = vec![tier_key(), plan_key(), interfaces(), fixtures];
-        visit(self, Step::new(name("tests"), "tests", keys))?;
+        visit(self, Step::new(tests, StepKind::Tests, keys))?;
         for entry in &tier.entries {
             if entry.test_kind().as_deref() != Some("agent") {
                 continue;
@@ -133,7 +140,10 @@ impl Run {
                 interfaces(),
                 ("OUTPUT", output),
             ];
-            visit(self, Step::new(name(&entry.ident), "agent-test", keys))?;
+            visit(
+                self,
+                Step::new(name(&entry.ident), StepKind::AgentTest, keys),
+            )?;
         }
         visit(self, commit("tests"))?;
 
@@ -170,9 +180,6 @@ impl Run {
             lines.push(String::new());
         }
         lines.pop();
-        if lines.is_empty() {
-            lines.push("None.".to_string());
-        }
         lines
     }
 
@@ -234,7 +241,7 @@ impl Flow for Run {
         ];
         flow::check_log_values(log_path, &checked, "init")?;
         Ok(Run {
-            tree: paths::join(&work_dir, "worktree"),
+            tree: flow::worktree_folder(&work_dir),
             reviews: flow::reviews_folder(&work_dir),
             core,
             plan_path,
@@ -273,42 +280,27 @@ impl Flow for Run {
         self.spec.clone()
     }
 
-    fn own_results(kind: &str) -> Option<Results> {
-        Some(match kind {
-            "unit" => &[
-                ("ok", &["TESTS"]),
-                ("red", &["TESTS"]),
-                ("blocked", &["REASON"]),
-            ],
-            "fixtures" => &[
-                ("ok", &["FILES", "TESTS"]),
-                ("red", &["TESTS"]),
-                ("blocked", &["REASON"]),
-            ],
-            "interface" => &[("done", &[])],
-            "tests" => &[
-                ("ok", &["TESTS"]),
-                ("red", &["TESTS"]),
-                ("needs-fixture", &["REASON"]),
-                ("blocked", &["REASON"]),
-            ],
-            "agent-test" => &[("ok", &[]), ("mismatch", &[])],
-            _ => return None,
-        })
-    }
-
     fn sequence(&mut self, visit: &mut Visit<Run>) -> Walk<()> {
         let log = self.core.log_file("probe.jsonl");
-        visit(self, Step::new("probe", "probe", vec![("LOG", log)]))?;
-        visit(self, Step::new("test-commands", "find-tests", Vec::new()))?;
+        visit(
+            self,
+            Step::new("probe", StepKind::Probe, vec![("LOG", log)]),
+        )?;
+        visit(
+            self,
+            Step::new("test-commands", StepKind::FindTests, Vec::new()),
+        )?;
         let suite = tests_keys([self.core.suite()]);
-        visit(self, Step::new("baseline", "run-tests", suite.clone()))?;
+        visit(
+            self,
+            Step::new("baseline", StepKind::RunTests, suite.clone()),
+        )?;
         let plan = self.plan()?;
         let mut end = self.start.clone();
         for tier in &plan.tiers {
             end = self.tier_steps(&plan, tier, end, visit)?;
         }
-        visit(self, Step::new("suite", "run-tests", suite))?;
+        visit(self, Step::new("suite", StepKind::RunTests, suite))?;
         visit(self, flow::commit_step("suite-commit", "suite: test fixes"))?;
         let rounds: Vec<String> = (1..=flow::FINAL_ROUNDS)
             .map(|number| format!("final-r{number}"))
@@ -320,7 +312,7 @@ impl Flow for Run {
     fn review_prompt(&self, label: &str, base: &str) -> String {
         format!(
             "/{} {} {base} --work-dir {} --spec {} --plan {} --label {label}",
-            self.core.skill(0),
+            self.core.skill(Skill::Review),
             self.branch,
             self.work_dir(),
             self.spec.as_deref().unwrap_or("none"),
@@ -350,34 +342,34 @@ impl Flow for Run {
             String::new(),
             format!("Branch `{}`, in `{}`.", self.branch, self.tree),
         ];
-        let mut section = |title: &str, body: Vec<String>| {
-            lines.extend([String::new(), format!("### {title}"), String::new()]);
-            if body.is_empty() {
-                lines.push("None.".to_string());
-            }
-            lines.extend(body);
-        };
-        section("Commits", commit_lines(self, &self.tree)?);
-        section(
+        flow::section(&mut lines, "Commits", flow::commit_lines(self, &self.tree)?);
+        flow::section(
+            &mut lines,
             "Review Rows Below Major",
             flow::rows_below_major(&self.core),
         );
         let tables = flow::review_tables(&self.core);
-        section("Declined Issues", flow::declined_section(&tables));
+        flow::section(
+            &mut lines,
+            "Declined Issues",
+            flow::declined_section(&tables),
+        );
         let place = format!("in {}", self.tree);
-        let issues = flow::final_check_issues(self, CHECK, &place);
-        section("Final Check Issues", issues);
+        let issues = flow::final_check_issues(self, &tables, CHECK, &place);
+        flow::section(&mut lines, "Final Check Issues", issues);
         let triages = self.core.log.rows.iter();
         let removed = triages
             .filter(|row| row.step.ends_with("-triage"))
             .flat_map(|row| row.values("REMOVED"))
             .map(|value| format!("- {value}"));
-        section("Removed Test Cases", removed.collect());
-        section("Human Tests", self.human_tests(&plan));
-        section("Agent Tests", vec![self.agent_tests(&plan)]);
+        flow::section(&mut lines, "Removed Test Cases", removed.collect());
+        flow::section(&mut lines, "Human Tests", self.human_tests(&plan));
+        flow::section(&mut lines, "Agent Tests", vec![self.agent_tests(&plan)]);
         let suites = ["baseline", "suite", "final-suite"];
-        lines.extend(flow::last_suite_section(&self.core, &suites));
-        lines.extend(flow::costs_section(&self.core));
+        let last_suite = flow::last_suite_section(&self.core, &suites);
+        flow::section(&mut lines, "Last Whole-Suite Run", last_suite);
+        let costs = flow::costs_section(&self.core);
+        flow::section(&mut lines, "Child Session Costs", costs);
         lines.extend(["", "Nothing was pushed or merged.", ""].map(String::from));
         Ok(lines.join("\n"))
     }
@@ -389,7 +381,7 @@ impl Flow for Run {
         let request = self.core.log.rows[row].values("REASON").join("; ");
         let found = Step::new(
             format!("t{tier}-fixtures-extend"),
-            "fixtures",
+            StepKind::Fixtures,
             vec![
                 ("TIER", tier),
                 ("PLAN_FILE", step.key("PLAN_FILE").to_string()),
@@ -403,13 +395,6 @@ impl Flow for Run {
         }
         flow::attempt(self, found, &tries)
     }
-}
-
-/// Returns a line for each commit of the run.
-pub fn commit_lines<F: Flow>(run: &F, folder: &str) -> Walk<Vec<String>> {
-    let range = format!("{}..{}", run.start(), run.last_commit());
-    let log = git_or_fail(folder, &["log", "--reverse", "--format=- `%h` %s", &range])?;
-    Ok(log.lines().map(str::to_string).collect())
 }
 
 fn stream_commit(tier: &Tier, stream: &str) -> Step {
@@ -516,19 +501,26 @@ fn check_worktree(run: &Run) -> Walk<Option<Stop>> {
     Ok(None)
 }
 
+/// The last one wins when a log repeats an entry.
+fn digests(hashes: &[(String, String)]) -> HashMap<&str, &str> {
+    hashes
+        .iter()
+        .map(|(key, digest)| (key.as_str(), digest.as_str()))
+        .collect()
+}
+
 /// Returns the stop of a plan change that resume refuses: a changed header, a changed, added, or
 /// removed entry of a stream that has a row, or a plan that check-plan rejects. The spec is never
 /// hashed, so it may change freely.
 fn check_plan_changes(run: &Run, new: &Hashes) -> Walk<Option<Stop>> {
     let old = run.core.log.hashes.as_deref().unwrap_or(&[]);
     // The last one wins when a log repeats an entry.
-    let find = |hashes: &[(String, String)], key: &str| {
-        let found = hashes.iter().rfind(|(name, _)| name == key);
-        found.map(|(_, digest)| digest.clone())
-    };
+    let (old_digests, new_digests) = (digests(old), digests(new));
+    let mut seen = HashSet::new();
     let mut changed: Vec<&str> = Vec::new();
     for (key, _) in old.iter().chain(new) {
-        if find(old, key) != find(new, key) && !changed.contains(&key.as_str()) {
+        let key = key.as_str();
+        if old_digests.get(key) != new_digests.get(key) && seen.insert(key) {
             changed.push(key);
         }
     }
@@ -613,7 +605,6 @@ fn plan_problems(plan_path: &str, name: &str) -> Walk<Vec<String>> {
     }
 }
 
-/// Returns the date in the plan's file name.
 fn plan_date(plan_path: &str) -> Option<String> {
     let name = re!(r"^plan-([0-9]{4}-[0-9]{2}-[0-9]{2})\.md$");
     let found = name.captures(paths::basename(plan_path))?;
@@ -685,7 +676,7 @@ fn check_init(plan_arg: &str, plan_path: &str, branch: &str) -> Walk<Start> {
             "the branch {branch} exists. Choose a new branch name"
         ));
     }
-    let worktree = paths::join(work_dir, "worktree");
+    let worktree = flow::worktree_folder(work_dir);
     if paths::is_present(&worktree) {
         return refused(format!(
             "{worktree} exists, so the folder may hold another run. Move the plan to a folder \
@@ -710,7 +701,8 @@ fn exclude(root: &str, folder: &str) -> Walk<()> {
         fs::create_dir_all(paths::os(paths::dirname(&path)))?;
         let text = match fs::read(paths::os(&path)) {
             Ok(bytes) => decode(&bytes),
-            Err(_) => String::new(),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(err),
         };
         let newline = if text.is_empty() || text.ends_with('\n') {
             ""
@@ -723,11 +715,20 @@ fn exclude(root: &str, folder: &str) -> Walk<()> {
             .open(paths::os(&path))?;
         file.write_all(&encode(&format!("{newline}/{folder}/\n")))
     };
-    append().map_err(|err| fail(format!("cannot write {path}: {}.", paths::reason(&err))))
+    append().map_err(|err| fail(format!("cannot update {path}: {}.", paths::reason(&err))))
 }
 
 fn command_init(args: &[String], output: &mut Output) -> Walk<i32> {
     let (plan_arg, branch) = (&args[0], &args[1]);
+    if !plan_arg.starts_with('/') {
+        // paths::current_dir answers "/" for a folder that it cannot read.
+        std::env::current_dir().map_err(|err| {
+            fail(format!(
+                "the current folder is gone or cannot be read: {}.",
+                paths::reason(&err)
+            ))
+        })?;
+    }
     let plan_path = paths::absolute(plan_arg);
     let start = match check_init(plan_arg, &plan_path, branch) {
         Err(Halt::Refused(cause)) => {
@@ -738,19 +739,18 @@ fn command_init(args: &[String], output: &mut Output) -> Walk<i32> {
     };
     let (root, plan) = (&start.root, &start.plan);
     let work_dir = paths::dirname(&plan_path);
-    let worktree = paths::join(work_dir, "worktree");
+    let worktree = flow::worktree_folder(work_dir);
     let add = ["worktree", "add", "-b", branch, &worktree, &start.commit];
     let added = git(root, &add)?;
     if !added.ok() {
         return Err(fail(format!("git worktree add failed: {}", added.error())));
     }
-    for folder in [worktree, paths::join(work_dir, "logs")] {
+    for folder in [worktree, flow::logs_folder(work_dir)] {
         if !git(root, &["check-ignore", "-q", &format!("{folder}/")])?.ok() {
             exclude(root, &folder)?;
         }
     }
     let name = paths::basename(&plan_path);
-    let commit = git(root, &["rev-parse", &start.commit])?;
     let mut log = Log::new(start.log_path, Run::TITLE, Run::HEADER_ORDER, &plan.title);
     log.set_header("Plan", format!("[{name}]({name})"));
     log.set_header("Spec", plan.spec_value.as_str());
@@ -758,8 +758,7 @@ fn command_init(args: &[String], output: &mut Output) -> Walk<i32> {
         "Branch",
         format!(
             "`{branch}` in `worktree/`, from `{}` at `{}`",
-            plan.start_branch,
-            commit.line()
+            plan.start_branch, start.commit
         ),
     );
     log.set_header("Status", "running");
@@ -773,14 +772,12 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let own = [
         Command {
             name: "init",
-            wanted: Some(2),
-            names: "the plan and the branch",
+            arguments: Some((2, "the plan and the branch")),
             run: command_init,
         },
         Command {
             name: "resume",
-            wanted: Some(1),
-            names: "the run log",
+            arguments: Some((1, "the run log")),
             run: command_resume,
         },
     ];

@@ -14,14 +14,17 @@ use crate::paths;
 use crate::text::number;
 use document::{Document, Return};
 use fixes::{Change, Fixes, NoteMode};
-pub use format::split_cells;
 use format::{die, flat, sort_key};
+pub use format::{rank, split_cells};
 use report::Report;
 use status::{STATUSES, first_id, is_design_level, needs_you, policy, render_status, shown_status};
+pub use status::{design_level, is_ready, status_needs_user, status_without_fix};
 use validation::Validation;
 
 const USAGE: &str = include_str!("triage_usage.txt");
-const VERDICTS: [&str; 6] = [
+// shared-scripts/flow.py and the triage.py copies under skills/ also state these verdicts and the
+// status rules in triage/status.rs.
+pub const VERDICTS: [&str; 6] = [
     "open",
     "confirmed",
     "confirmed-alt",
@@ -31,7 +34,10 @@ const VERDICTS: [&str; 6] = [
 ];
 /// The order decides the policy of an issue that several categories raised: the first one wins.
 const POLICIES: [&str; 4] = ["behavior", "design", "performance", "style"];
-const SEVERITIES: [&str; 4] = ["Blocking", "Major", "Suggestion", "Style"];
+/// Listed from the highest rank to the lowest. Any other severity ranks as Major.
+// shared-scripts/flow.py, the triage.py copies under skills/, and
+// skills/deep-review/scripts/prepare-review.sh also state this ranking.
+pub const SEVERITIES: [&str; 4] = ["Blocking", "Major", "Suggestion", "Style"];
 
 fn usage() -> Exit {
     Exit {
@@ -40,16 +46,25 @@ fn usage() -> Exit {
     }
 }
 
+type Command = fn(&str, &[String], &mut Output) -> Result<i32, Exit>;
+
 /// Runs a command, and returns its exit code: 0 success, 1 error, 2 usage error, or 3 when a
 /// rejected return file was kept.
 pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
     let [command, folder, rest @ ..] = args else {
         return Err(usage());
     };
-    let known = [
-        "validate", "fix", "ingest", "set", "start", "summary", "render",
-    ];
-    if !known.contains(&command.as_str()) || folder.is_empty() {
+    let run_command: Command = match command.as_str() {
+        "validate" => run_validate,
+        "fix" => run_fix,
+        "ingest" => run_ingest,
+        "set" => run_set,
+        "start" => run_start,
+        "summary" => run_summary,
+        "render" => run_render,
+        _ => return Err(usage()),
+    };
+    if folder.is_empty() {
         return Err(usage());
     }
     if !paths::is_dir(folder) {
@@ -57,19 +72,7 @@ pub fn run(args: &[String], output: &mut Output) -> Result<i32, Exit> {
             "no review directory at '{folder}'. Pass the folder that holds report.md."
         )));
     }
-    let folder = &paths::real(folder);
-    match command.as_str() {
-        "validate" => run_validate(folder, rest, output),
-        "fix" => run_fix(folder, rest, output),
-        "ingest" => {
-            let cites = Report::read(folder)?.cites()?;
-            ingest_files(folder, rest, cites, false, output)
-        }
-        "set" => run_set(folder, rest, output),
-        "start" => run_start(folder, rest, output),
-        "summary" => run_summary(folder, rest, output),
-        _ => run_render(folder, rest, output),
-    }
+    run_command(&paths::real(folder), rest, output)
 }
 
 fn returns_folder(folder: &str) -> String {
@@ -132,12 +135,14 @@ fn is_fixer_return(ret: &mut Return, output: &mut Output) -> Option<bool> {
     (!unsorted).then_some(statuses)
 }
 
-/// Records the return in validation.md or fixes.md, and saves that file. Returns the name of the
-/// file, or `None` when the return is rejected.
+/// Records the return in validation.md or fixes.md, and saves that file without rendering
+/// status.md. Sets `written` when the file changed. Returns the name of the file, or `None` when
+/// the return is rejected.
 fn ingest_return(
     folder: &str,
     path: &str,
     cites: bool,
+    written: &mut bool,
     output: &mut Output,
 ) -> Result<Option<&'static str>, Exit> {
     let mut ret = Return::read(path, output)?;
@@ -150,7 +155,7 @@ fn ingest_return(
         if ret.bad {
             return Ok(None);
         }
-        fixes.save()?;
+        *written |= fixes.save_without_status()?;
         Ok(Some(Fixes::NAME))
     } else {
         let mut validation = Validation::require(folder)?;
@@ -158,7 +163,7 @@ fn ingest_return(
         if ret.bad {
             return Ok(None);
         }
-        validation.save()?;
+        *written |= validation.save_without_status()?;
         Ok(Some(Validation::NAME))
     }
 }
@@ -190,34 +195,51 @@ fn ingest_files(
     };
     let mut found = false;
     let mut code = 0;
-    for path in files {
-        if !paths::is_file(&path) {
-            if !names.is_empty() {
-                output.warn(format!("ERROR: no return file '{path}'."));
-                code = code.max(1);
+    let mut written = false;
+    let ingest = || -> Result<(), Exit> {
+        for path in files {
+            if !paths::is_file(&path) {
+                if !names.is_empty() {
+                    output.warn(format!("ERROR: no return file '{path}'."));
+                    code = code.max(1);
+                }
+                continue;
             }
-            continue;
+            found = true;
+            let Some(name) = ingest_return(folder, &path, cites, &mut written, output)? else {
+                output.warn(format!(
+                    "ERROR: kept '{path}'. Run its subagent again, then run ingest again."
+                ));
+                code = 3;
+                continue;
+            };
+            std::fs::remove_file(paths::os(&path)).map_err(|err| {
+                die(format!(
+                    "cannot delete '{path}': {}. {name} already holds the result, so delete the \
+                     return file by hand.",
+                    paths::reason(&err)
+                ))
+            })?;
         }
-        found = true;
-        let Some(name) = ingest_return(folder, &path, cites, output)? else {
-            output.warn(format!(
-                "ERROR: kept '{path}'. Run its subagent again, then run ingest again."
-            ));
-            code = 3;
-            continue;
-        };
-        std::fs::remove_file(paths::os(&path)).map_err(|err| {
-            die(format!(
-                "cannot delete '{path}': {}. {name} already holds the result, so delete the return \
-                 file by hand.",
-                paths::reason(&err)
-            ))
-        })?;
-    }
+        Ok(())
+    };
+    let ingested = ingest();
+    // One render covers every saved table, also when a later return stopped the loop.
+    let rendered = if written {
+        render_status(folder).map(drop)
+    } else {
+        Ok(())
+    };
+    ingested.and(rendered)?;
     if !found && names.is_empty() && !quiet {
         output.print(format!("No return files in '{returns}'."));
     }
     Ok(code)
+}
+
+fn run_ingest(folder: &str, args: &[String], output: &mut Output) -> Result<i32, Exit> {
+    let cites = Report::read(folder)?.cites()?;
+    ingest_files(folder, args, cites, false, output)
 }
 
 fn print_paths(returns: &str, spec: &str, plan: &str, output: &mut Output) {
@@ -284,7 +306,8 @@ fn fix_options(args: &[String]) -> Result<FixOptions, Exit> {
         leave_choices: false,
         floor: None,
     };
-    let names = "Blocking, Major, Suggestion, or Style";
+    let [others @ .., last] = &SEVERITIES;
+    let names = format!("{}, or {last}", others.join(", "));
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -345,12 +368,7 @@ fn run_fix(folder: &str, args: &[String], output: &mut Output) -> Result<i32, Ex
     let spec = report.resolve("Spec")?;
     let plan = report.resolve("Plan")?;
     let mut fixes = Fixes::open(folder)?;
-    fixes.extend(
-        &validation,
-        options.auto,
-        options.leave_choices,
-        options.floor.as_deref(),
-    )?;
+    fixes.extend(&validation, &options)?;
     let returns = make_returns(folder)?;
     fixes.save()?;
     print_paths(&returns, &spec, &plan, output);
@@ -533,4 +551,15 @@ fn run_render(folder: &str, args: &[String], output: &mut Output) -> Result<i32,
         output.print("No validation.md, so no status.md.");
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_is_the_docstring_of_the_python_script() {
+        let script = include_str!("../../../skills/validate-review/scripts/triage.py");
+        assert_eq!(script.split("\"\"\"").nth(1), Some(USAGE));
+    }
 }

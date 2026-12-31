@@ -120,6 +120,8 @@ test_init_creates_branch_worktree_and_log() {
   assert_eq feature/wordstats "$(git -C "$WT" symbolic-ref --short HEAD)"
   grep -q -x -F /plans/wordstats/worktree/ "$(exclude_file)" ||
     fail "the exclude file lacks /plans/wordstats/worktree/"
+  grep -q -x -F /plans/wordstats/logs/ "$(exclude_file)" ||
+    fail "the exclude file lacks /plans/wordstats/logs/"
   listed=$(git status --porcelain --untracked-files=all)
   case $listed in *worktree*) fail "git status lists the worktree: $listed" ;; esac
   assert_eq '# Run: Word stats' "$(sed -n 1p "$LOG")"
@@ -255,6 +257,16 @@ test_init_refuses_an_existing_run() {
   assert_status 1
   assert_log_unchanged
   assert_no_branch other
+}
+
+test_init_does_not_write_through_a_symlink_at_the_temporary_name() {
+  new_repo
+  printf 'outside\n' > "$SANDBOX/outside"
+  ln -s "$SANDBOX/outside" "$WD/.run-2026-12-09.md.tmp"
+  run_py init scratch/wordstats/plan-2026-12-09.md feature/wordstats
+  assert_status 0
+  assert_eq outside "$(cat "$SANDBOX/outside")"
+  [ -f "$LOG" ] && [ ! -L "$LOG" ] || fail "the run log is not a regular file"
 }
 
 test_first_next_gives_the_probe() {
@@ -600,6 +612,16 @@ test_commit_records_a_newer_head() {
   assert_same_commit feature/wordstats "$(key COMMIT)"
   assert_eq manual "$(git log -1 --format=%s feature/wordstats)"
   assert_eq "$count" "$(git rev-list --count feature/wordstats)"
+}
+
+test_commit_prints_no_result_when_the_log_cannot_be_written() {
+  new_run
+  drive_to t1-implementation-commit
+  # A folder in the place of the temporary file makes the write fail, also for root.
+  mkdir "$(dirname "$LOG")/.$(basename "$LOG").tmp"
+  run_py commit "$LOG" t1-implementation-commit
+  [ "$status" -ne 0 ] || fail 'commit exits 0 without a saved row'
+  assert_eq '' "$stdout"
 }
 
 test_review_prompts_name_labels_and_bases() {
@@ -2380,4 +2402,26 @@ test_kill_between_any_two_commands_with_a_tier_stop_and_an_unchecked_issue() {
   drive_to done
   assert_eq "$(cat "$SANDBOX/plain-steps")" "$(cat "$SANDBOX/steps")"
   assert_no_repeated_step
+}
+
+test_init_from_a_deleted_folder_names_that_cause() {
+  new_repo
+  mkdir "$SANDBOX/removed"
+  cd "$SANDBOX/removed"
+  rmdir "$SANDBOX/removed"
+  run_py init plan-2026-12-09.md feature/wordstats
+  cd "$PROJ"
+  [ "$status" -ne 0 ] || fail "init passed: $stdout"
+  assert_contains "$stderr" 'No such file or directory'
+  assert_lacks "$stdout$stderr" '/plan-2026-12-09.md'
+}
+
+test_init_leaves_an_unreadable_exclude_file_unchanged() {
+  new_repo docs/plans
+  printf '*.tmp' > .git/info/exclude
+  chmod a-r .git/info/exclude
+  run_py init docs/plans/plan-2026-12-09.md feature/wordstats
+  chmod u+r .git/info/exclude
+  [ "$status" -ne 0 ] || fail "init passed: $stdout"
+  assert_file_is .git/info/exclude '*.tmp'
 }
