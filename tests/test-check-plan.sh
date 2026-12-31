@@ -127,7 +127,8 @@ test_valid_plan_passes() {
 test_no_arguments_print_usage() {
   check_plan
   assert_status 2
-  assert_contains "$stderr" "check-plan.py <plan>"
+  assert_contains "$stderr" check-plan
+  assert_contains "$stderr" "<plan>"
   assert_eq "" "$stdout"
 }
 
@@ -135,7 +136,8 @@ test_two_arguments_print_usage() {
   base_pair
   check_plan "$P" "$S"
   assert_status 2
-  assert_contains "$stderr" "check-plan.py <plan>"
+  assert_contains "$stderr" check-plan
+  assert_contains "$stderr" "<plan>"
   assert_eq "" "$stdout"
 }
 
@@ -749,4 +751,54 @@ test_lines_sort_by_file_then_line() {
   assert_nth_line 2 "$t3:$(field_line "$t3" T4 Kind): T4: "
   assert_nth_line 3 "$t3:$(field_line "$t3" T5 Kind): T5: "
   assert_nth_line 4 "$S:$(line_of "$S" '- **AC-6.**'): AC-6: "
+}
+
+# skald uses this range of characters to hold bytes that are not UTF-8.
+test_high_private_use_character_is_printed_unchanged() {
+  local char=$'\xf4\x8f\xbf\x83'
+  base_pair
+  set_field "$P" T5 Kind "x$char"
+  check_plan "$P"
+  assert_status 1
+  assert_contains "$stdout" "x$char"
+}
+
+test_high_private_use_character_in_a_tier_file_is_printed_unchanged() {
+  local char=$'\xf4\x8f\xbf\x83'
+  base_pair
+  split_plan "$P" 3
+  set_field "$t1" T1 Kind "x$char"
+  check_plan "$P"
+  assert_status 1
+  assert_contains "$stdout" "x$char"
+}
+
+test_non_breaking_spaces_in_the_tier_table_head_pass() {
+  local nbsp=$'\xc2\xa0'
+  base_pair
+  rewrite "$P" sed "s/^| Tier | Units |$/|${nbsp}Tier${nbsp}|${nbsp}Units${nbsp}|/"
+  line_of "$P" "${nbsp}Tier" > /dev/null
+  check_plan "$P"
+  assert_status 0
+  assert_no_output
+}
+
+test_criteria_heading_before_a_non_breaking_space_is_reported() {
+  local nbsp=$'\xc2\xa0'
+  base_pair
+  rewrite "$P" awk -v heading="## Acceptance Criteria$nbsp" '
+    /^## Tier 1:/ { print heading; print ""; print "- **AC-7.** Extra."; print "" }
+    { print }
+  '
+  check_plan "$P"
+  assert_status 1
+  assert_one_line "$P:$(line_of "$P" '## Acceptance Criteria'): " "Acceptance Criteria"
+}
+
+test_ids_after_non_ascii_letters_are_not_ids() {
+  base_pair
+  set_field "$P" T1 Cites "条件AC-1、单元U1"
+  check_plan "$P"
+  assert_status 1
+  assert_has_line "$P:$(field_line "$P" T1 Cites): T1: " Cites
 }

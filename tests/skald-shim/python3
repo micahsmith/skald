@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Stands in for python3 when scripts/test.sh runs with SKALD_BIN set. It runs that skald binary in
+# place of each Python script that skald ports, and passes every other call to the real python3.
+case ${1-} in
+  */check-plan.py) command=check-plan ;;
+  */triage.py) command=triage ;;
+  */implement-flow/scripts/run.py) command=implement-flow ;;
+  */run-review-flow/scripts/run.py) command=run-review-flow ;;
+  */probe_check.py) command=probe-check ;;
+  *)
+    # A script that no pattern above matched fails here. If Python ran it, a renamed script or a
+    # leading option would leave the binary untested without a sign.
+    skip=
+    for arg; do
+      if [ -n "$skip" ]; then
+        skip=
+        continue
+      fi
+      case $arg in
+        -W | -X | --check-hash-based-pycs) skip=1 ;;
+        -W* | -X*) ;;
+        - | -c* | -m* | -[!-]*[cm]) break ;;
+        -*) ;;
+        *.py)
+          printf 'python3 shim: no skald command for this call of %s\n' "$arg" >&2
+          exit 1
+          ;;
+        *) break ;;
+      esac
+    done
+    exec "$REAL_PYTHON3" "$@"
+    ;;
+esac
+shift
+exec "$SKALD_BIN" "$command" "$@"

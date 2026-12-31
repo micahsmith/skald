@@ -6,6 +6,21 @@ set -uo pipefail
 #   given. Each test runs in its own subshell, inside a new folder that $SANDBOX names, with
 #   tests/lib.sh loaded. $REPO names the repository root. The script exits 0 only when at least one
 #   test ran and every test passed.
+#   With SKALD_BIN set to a skald binary, the tests run that binary in place of the Python scripts
+#   that it ports, through tests/skald-shim/python3. That run skips the tests in $PYTHON_ONLY.
+
+# These tests check the scripts' Python syntax, their guard against an old python3, or facts that
+# they read from the Python source. Unit tests in crates/skald cover the binary's return keys, ID
+# prefixes, and Spec header.
+PYTHON_ONLY='old_python_exits_2
+run_script_and_shared_module_parse_as_python_3_8_and_refuse_3_10
+run_script_parses_as_python_3_8_and_refuses_3_10
+return_format_keys_match_return_keys
+rank_and_verdict_copies_agree
+prefix_copies_agree
+header_is_read_by_run_review_flow
+triage_parses_under_python_3_9_grammar
+importing_triage_runs_no_command'
 
 # A set CDPATH makes cd print the new folder, which corrupts the $(cd ...) captures below.
 unset CDPATH
@@ -17,6 +32,14 @@ unset GIT_NAMESPACE
 
 REPO=$(cd "$(dirname "$0")/.." && pwd -P)
 export REPO
+
+if [ -n "${SKALD_BIN:-}" ]; then
+  SKALD_BIN=$(cd "$(dirname "$SKALD_BIN")" && pwd -P)/$(basename "$SKALD_BIN")
+  [ -x "$SKALD_BIN" ] || { printf 'SKALD_BIN names no program: %s\n' "$SKALD_BIN" >&2; exit 1; }
+  REAL_PYTHON3=$(command -v python3) ||
+    { printf 'the tests need python3, which is not on PATH\n' >&2; exit 1; }
+  export SKALD_BIN REAL_PYTHON3 PATH="$REPO/tests/skald-shim:$PATH"
+fi
 
 # Runs inside a command substitution, so the test's state and its exit end with that subshell.
 run_test() {
@@ -57,6 +80,10 @@ for file in "$@"; do
   names=$(printf '%s\n' "$listing" | awk '$1 == "declare" && $3 ~ /^test_/ { print substr($3, 6) }')
 
   for name in $names; do
+    if [ -n "${SKALD_BIN:-}" ] && grep -qxF -- "$name" <<< "$PYTHON_ONLY"; then
+      printf 'skip %s %s\n' "$file" "$name"
+      continue
+    fi
     sandbox=$(mktemp -d "${TMPDIR:-/tmp}/skald-test.XXXXXX") || exit 1
     output=$(run_test "$sandbox" "$path" "$name" 2>&1)
     status=$?

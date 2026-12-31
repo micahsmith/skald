@@ -158,7 +158,12 @@ class Log:
         """Replaces the log in one step, so that a killed run.py leaves the old log or the new."""
         folder, name = os.path.split(self.path)
         temporary = os.path.join(folder, f".{name}.tmp")
-        with open(temporary, "w", **ENCODING) as handle:
+        # A repository can plant a symlink at this name, and mode "x" refuses to follow one.
+        try:
+            os.remove(temporary)
+        except FileNotFoundError:
+            pass
+        with open(temporary, "x", **ENCODING) as handle:
             handle.write(self.render())
         os.replace(temporary, self.path)
 

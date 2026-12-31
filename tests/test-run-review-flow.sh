@@ -491,6 +491,36 @@ test_deleted_worktree_of_the_target_branch_is_refused_with_the_prune_remedy() {
   assert_contains "$stdout" "git -C $PROJ worktree prune"
 }
 
+test_recovery_commands_quote_a_repository_path_that_the_shell_would_expand() {
+  local quoted mode flags
+  new_repo
+  mv "$PROJ" "$SANDBOX/it's a \$(touch PWNED)"
+  PROJ="$SANDBOX/it's a \$(touch PWNED)"
+  quoted="'$SANDBOX/it'\"'\"'s a \$(touch PWNED)'"
+  cd "$PROJ"
+  git worktree add -q "$SANDBOX/gone" feature/x
+  rm -rf "$SANDBOX/gone"
+  try_start feature/x --fix --work-dir "$SANDBOX/work-gone"
+  assert_status 1
+  assert_contains "$stdout" "git -C $quoted worktree prune"
+  git worktree prune
+  for mode in review fix; do
+    flags=()
+    [ "$mode" = review ] || flags=(--fix)
+    mkdir "$SANDBOX/work-$mode"
+    start_run feature/x ${flags[@]+"${flags[@]}"} --work-dir "$SANDBOX/work-$mode"
+    next_step
+    advance
+    rm -rf "$TREE"
+    try_start feature/x ${flags[@]+"${flags[@]}"} --work-dir "$SANDBOX/work-$mode"
+    assert_status 1
+    assert_stopped
+    assert_contains "$stdout" "git -C $quoted worktree add "
+    [ "$mode" = review ] || assert_contains "$stdout" "git -C $quoted worktree prune"
+    git -C "$PROJ" worktree prune
+  done
+}
+
 # plan-2026-12-15.md T44
 test_reviews_folder_inside_a_linked_worktree_is_refused_and_reviews_outlive_the_worktree() {
   local file
@@ -1689,4 +1719,29 @@ assert_no_promise() {
       fail "$(printf '%s says "%s":\n%s' "$1" "$phrase" "$2")"
     fi
   done
+}
+
+test_start_from_a_deleted_folder_names_that_cause() {
+  new_repo
+  mkdir "$SANDBOX/removed"
+  cd "$SANDBOX/removed"
+  rmdir "$SANDBOX/removed"
+  run_py start feature/x --work-dir reviews
+  cd "$PROJ"
+  [ "$status" -ne 0 ] || fail "start passed: $stdout"
+  assert_contains "$stderr" 'No such file or directory'
+  assert_lacks "$stdout$stderr" 'worktrees of /'
+}
+
+test_record_stops_when_the_reviews_folder_cannot_be_listed() {
+  new_repo
+  start_run feature/x --work-dir "$W"
+  drive_to feature-x-r1-review
+  fake_review
+  save_log
+  chmod a-r "$REVIEWS"
+  rec done
+  chmod u+r "$REVIEWS"
+  [ "$status" -ne 0 ] || fail "record passed: $stdout"
+  assert_log_unchanged
 }

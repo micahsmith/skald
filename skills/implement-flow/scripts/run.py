@@ -394,7 +394,27 @@ def check_init(plan_arg, plan_path, branch):
     if os.path.lexists(worktree):
         raise Refused(f"{worktree} exists, so the folder may hold another run. Move the plan to a "
                       "folder without a worktree folder")
+    link = logs_symlink(work_dir)
+    if link:
+        raise Refused(f"{link} is a symlink, so the run could write outside the work directory. "
+                      "Remove the symlink, or move the plan to another folder")
     return plan, root, start.stdout.strip()
+
+
+def logs_symlink(work_dir):
+    """Returns the logs folder of work_dir if it is a symlink, or else the first symlink that it
+    directly holds."""
+    logs = os.path.join(work_dir, "logs")
+    if os.path.islink(logs):
+        return logs
+    if not os.path.isdir(logs):
+        return None
+    try:
+        names = sorted(os.listdir(logs))
+    except OSError as err:
+        raise Refused(f"{logs} cannot be listed: {err.strerror}. Make it readable")
+    paths = (os.path.join(logs, name) for name in names)
+    return next((path for path in paths if os.path.islink(path)), None)
 
 
 def run_log_path(plan_path):

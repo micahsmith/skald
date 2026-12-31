@@ -347,6 +347,47 @@ test_stale_row_edited_through_a_link_gets_partial_note() {
   assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
 }
 
+test_stale_rows_on_both_sides_of_a_staged_rename_get_partial_note() {
+  write_issues SEC-1 SEC-2 LOG-1
+  validate_issue SEC-1 a.sh
+  validate_issue SEC-2 moved.sh
+  validate_issue LOG-1 b.sh
+  ingest_validations
+  start_free 4
+  git mv a.sh moved.sh
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
+  assert_eq "Partial fix may exist." "$(cell SEC-2 7)"
+  assert_eq "—" "$(cell LOG-1 7)"
+}
+
+test_stale_row_with_a_folder_footprint_gets_partial_note() {
+  write_issues SEC-1 SEC-2 LOG-1
+  validate_issue SEC-1 lib
+  validate_issue SEC-2 li
+  validate_issue LOG-1 lib/deep/new.sh
+  ingest_validations
+  start_free 4
+  mkdir -p lib/deep li
+  echo 'echo partial' > lib/deep/new.sh
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
+  assert_eq "—" "$(cell SEC-2 7)"
+  assert_eq "Partial fix may exist." "$(cell LOG-1 7)"
+}
+
+test_failed_git_status_gives_every_stale_row_the_partial_note() {
+  write_queued_issues SEC-1 SEC-2
+  start_free 4
+  echo garbage > .git/index
+  run triage fix "$D"
+  assert_status 0
+  assert_eq "Partial fix may exist." "$(cell SEC-1 7)"
+  assert_eq "Partial fix may exist." "$(cell SEC-2 7)"
+}
+
 test_fix_records_a_leftover_return_before_resetting_stale_rows() {
   fix_default
   run triage start "$D" 4
