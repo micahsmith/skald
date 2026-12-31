@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use crate::Error;
@@ -15,10 +15,17 @@ pub fn test(root: &Path) -> Result<(), Error> {
         }),
         step("bash tests", || passes(bash_tests(root))),
         step("bash tests against skald", || {
-            let built = passes(cargo_command(root, &["build", "--package", "skald"]));
-            let mut bash = bash_tests(root);
-            bash.env("SKALD_BIN", skald_binary(root));
-            built && passes(bash)
+            let args = [
+                "test",
+                "--package",
+                "skald",
+                "--test",
+                "bash",
+                "--",
+                "--ignored",
+                "--nocapture",
+            ];
+            passes(cargo_command(root, &args))
         }),
     ];
     let failed = run_all(steps);
@@ -58,13 +65,6 @@ fn bash_tests(root: &Path) -> Command {
         .current_dir(root)
         .env_remove("SKALD_BIN");
     bash
-}
-
-/// Returns the path where `cargo build` in `root` puts the debug build of skald.
-fn skald_binary(root: &Path) -> PathBuf {
-    let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| OsString::from("target"));
-    let name = format!("skald{}", std::env::consts::EXE_SUFFIX);
-    root.join(target).join("debug").join(name)
 }
 
 /// Returns a command that runs the cargo named by `CARGO`, or `cargo` when `CARGO` is unset.
